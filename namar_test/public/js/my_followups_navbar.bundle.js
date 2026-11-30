@@ -53,6 +53,8 @@
 			approvals: raw.approvals,
 			total: raw.total,
 			approval_status,
+			// Present only when the server reads the worklist directly.
+			...(message.approval_mode === "direct" ? { approval_mode: "direct" } : {}),
 		};
 	}
 
@@ -118,7 +120,12 @@
 			this.approval_refresh_timer = null;
 			this.approval_retry_attempt = 0;
 			this.last_requested_at = 0;
-			this.realtime_handler = () => this.invalidate_approvals();
+			this.realtime_handler = () => {
+				// A direct worklist has no projection to wait for; the regular
+				// refresh keeps its number current.
+				if (this.counts?.approval_mode === "direct") return;
+				this.invalidate_approvals();
+			};
 			this.destroyed = false;
 		}
 
@@ -223,7 +230,7 @@
 				return;
 			}
 			if (!SOURCE_KEYS.includes(source) || !valid_count(count)) return;
-			if (source === "approvals") {
+			if (source === "approvals" && payload?.approval_mode !== "direct") {
 				// Page totals may be filtered or belong to a superseded generation.
 				// Only the unified counter endpoint may publish the navbar number.
 				this.invalidate_approvals();
@@ -249,6 +256,13 @@
 			}
 			if (this.pending) this.force_after_pending = true;
 			this.counts[source] = count;
+			if (source === "approvals") {
+				// A direct worklist total is the very number the unified counter returns.
+				this.counts.approval_status = "ready";
+				this.counts.approval_mode = "direct";
+				this.approval_retry_attempt = 0;
+				this.clear_approval_refresh();
+			}
 			this.counts.total = SOURCE_KEYS.every((key) => valid_count(this.counts[key]))
 				? SOURCE_KEYS.reduce((total, key) => total + this.counts[key], 0) : null;
 			this.last_loaded_at = Date.now();
