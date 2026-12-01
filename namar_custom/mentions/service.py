@@ -10,6 +10,7 @@ from frappe.utils import get_absolute_url, now_datetime
 
 from namar_custom.followups import service as followup_service
 from namar_custom.followups.reference_access import can_read_reference
+from namar_custom.followups.reference_batch import ReferenceBatch
 from namar_custom.followups.logic import (
     MENTION_SEARCH_SCOPES,
     MAX_DESCRIPTION_LENGTH,
@@ -238,9 +239,9 @@ def _thread_permissions(thread) -> dict[str, bool]:
     }
 
 
-def _safe_threads(user: str) -> list[Any]:
-    # Keep the proven Document load path here, then immediately reduce every
-    # row to the public thread allowlist before any filtering or serialization.
+def _safe_threads(user: str, batch: ReferenceBatch | None = None) -> list[Any]:
+    # Reduce every row to the public thread allowlist before any filtering or
+    # serialization. Read access is resolved for all rows together.
     rows = [
         frappe._dict({fieldname: row.get(fieldname) for fieldname in THREAD_FIELDS})
         for row in (
@@ -254,16 +255,11 @@ def _safe_threads(user: str) -> list[Any]:
             or []
         )
     ]
-    permission_cache: dict[tuple[str, str], bool] = {}
-    safe_rows: list[Any] = []
-    for row in rows:
-        key = (row.reference_doctype, row.reference_name)
-        allowed = permission_cache.get(key)
-        if allowed is None:
-            allowed = _can_read_reference(row, user)
-            permission_cache[key] = allowed
-        if allowed:
-            safe_rows.append(row)
+    batch = batch or ReferenceBatch(frappe, user, with_titles=False)
+    batch.load((row.reference_doctype, row.reference_name) for row in rows)
+    safe_rows: list[Any] = [
+        row for row in rows if batch.can_read(row.reference_doctype, row.reference_name)
+    ]
     safe_rows.sort(
         key=lambda row: max(
             clean_text(row.latest_mentioned_at),
@@ -285,17 +281,9 @@ def get_open_mention_count() -> int:
         ["reference_doctype", "reference_name"],
         as_dict=True,
     ) or []
-    permission_cache: dict[tuple[str, str], bool] = {}
-    count = 0
-    for row in rows:
-        key = (row.reference_doctype, row.reference_name)
-        allowed = permission_cache.get(key)
-        if allowed is None:
-            allowed = _can_read_reference(row, user)
-            permission_cache[key] = allowed
-        if allowed:
-            count += 1
-    return count
+    batch = ReferenceBatch(frappe, user, with_titles=False)
+    batch.load((row.reference_doctype, row.reference_name) for row in rows)
+    return sum(1 for row in rows if batch.can_read(row.reference_doctype, row.reference_name))
 
 
 def _mention_counts(rows: list[Any]) -> dict[str, int]:
@@ -359,20 +347,29 @@ def get_mentions(
         MAX_MENTION_PAGE_LENGTH,
     )
 
-    safe_rows = _safe_threads(user)
+    batch = ReferenceBatch(frappe, user)
+    safe_rows = _safe_threads(user, batch)
     counts = _mention_counts(safe_rows)
-    matching: list[tuple[Any, str]] = []
+    # A DocType that keeps the per-document path has no batched title; load one
+    # only where it is shown or searched.
+    title_is_searched = bool(normalized_search) and normalized_search_scope in ("all", "title")
+    matching: list[tuple[Any, str | None]] = []
     for row in safe_rows:
         if not _matches_bucket(row, normalized_bucket):
             continue
-        title = _reference_title(row)
-        if _matches_search(row, normalized_search, title, normalized_search_scope):
+        title = batch.title(row.reference_doctype, row.reference_name)
+        if title is None and title_is_searched:
+            title = _reference_title(row)
+        if _matches_search(row, normalized_search, title or "", normalized_search_scope):
             matching.append((row, title))
 
     visible = matching[start : start + length]
     has_more = start + len(visible) < len(matching)
     return {
-        "items": [_serialize_thread(row, reference_title=title) for row, title in visible],
+        "items": [
+            _serialize_thread(row, reference_title=title or _reference_title(row))
+            for row, title in visible
+        ],
         "bucket": normalized_bucket,
         "search": normalized_search,
         "search_scope": normalized_search_scope,
