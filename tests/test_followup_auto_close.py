@@ -58,6 +58,8 @@ class Site:
         self.cleared: list[tuple] = []
 
         frappe.conf = {}
+        self.languages = ["ar", "en"]
+        frappe._ = lambda text, lang=None: {("Cancelled", "ar"): "ملغي"}.get((text, lang), text)
         frappe.generate_hash = lambda length=10: "hash"
         frappe.log_error = lambda title=None, **kwargs: self.logged.append(title)
         frappe.only_for = lambda role: None
@@ -72,7 +74,7 @@ class Site:
             rollback=lambda save_point=None: self.savepoints.append(("rollback", save_point)),
             release_savepoint=lambda name: self.savepoints.append(("release", name)),
             set_value=lambda *args, **kwargs: self.set_values.append(args),
-            get_default=lambda key: self.defaults.get(key),
+            get_default=lambda key: "en" if key == "lang" else self.defaults.get(key),
             set_default=lambda key, value: self.defaults.__setitem__(key, value),
         )
         frappe.get_meta = lambda doctype: SimpleNamespace(
@@ -152,6 +154,8 @@ class Site:
                 and filters.get("reference_type") in (None, ["is", "set"], todo.reference_type)
                 and filters.get("reference_name") in (None, ["is", "set"], todo.reference_name)
             ]
+        if doctype == "User":
+            return [Row(language=language) for language in self.languages]
         if doctype == "Comment":
             key = (filters["reference_doctype"], filters["reference_name"])
             self.loaded_comments.append(key)
@@ -335,6 +339,31 @@ class AutoCloseTestCase(unittest.TestCase):
         )
         again = self.module.close_backlog(dry_run=False)
         self.assertEqual(again["closed"], 0, "a second run finds nothing left")
+
+    def test_backlog_reads_the_history_in_the_language_it_was_written_in(self):
+        site = self.site
+        # Cancelled by an employee whose interface is Arabic: the history says «ملغي».
+        site.document("Material Request", "MREQ-9", workflow_state="Cancelled", docstatus=2,
+                      custom_workflow_state_entered_at=datetime(2026, 10, 1, 9, 0))
+        site.history[("Material Request", "MREQ-9")] = [
+            Row(content="المصنع", creation=datetime(2026, 10, 1, 9, 0)),
+            Row(content="ملغي", creation=datetime(2026, 11, 20, 9, 0)),
+        ]
+        site.todo("WHILE-IN-FACTORY", "MREQ-9", "2026-11-10 10:00:00")
+        site.todo("AFTER-CANCEL", "MREQ-9", "2026-11-25 10:00:00")
+
+        report = self.module.close_backlog(dry_run=False)
+
+        self.assertEqual([entry[0] for entry in site.closed_quietly], ["WHILE-IN-FACTORY"])
+        self.assertEqual(report["kept_created_after"], 1)
+
+        # Without the translation the entry is not recognised and the stage entry
+        # time stands in: nothing is closed that should stay.
+        site.languages = []
+        site.frappe._ = lambda text, lang=None: text
+        site.todo("LATER-CASE", "MREQ-9", "2026-11-12 10:00:00", user="other@example.com")
+        again = self.module.close_backlog(dry_run=False)
+        self.assertEqual(again["closed"], 0)
 
     def test_backlog_continues_past_a_document_that_fails(self):
         self.backlog_site()
