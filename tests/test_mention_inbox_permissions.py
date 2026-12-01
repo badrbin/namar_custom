@@ -137,6 +137,8 @@ def load_mention_service(
     fake_frappe.PermissionError = type("PermissionError", (Exception,), {})
     fake_frappe.DoesNotExistError = type("DoesNotExistError", (Exception,), {})
     fake_frappe.permission_calls = []
+    # These cases cover the per-document path; the batched one has its own tests.
+    fake_frappe.conf = {"followup_reference_batch_disabled": 1}
 
     def throw(message, exc_type=Exception):
         raise exc_type(message)
