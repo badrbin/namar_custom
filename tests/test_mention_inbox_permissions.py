@@ -241,6 +241,130 @@ class MentionInboxPermissionTestCase(unittest.TestCase):
         ):
             module._close_in_memory(thread, "event-1")
 
+    def test_waiting_message_with_open_followup_cannot_create_a_second_followup(self):
+        module, _ = load_mention_service([])
+        thread = FakeFrappeDict(status="Open")
+
+        without = module._thread_permissions(thread, None)
+        with_open = module._thread_permissions(thread, {"name": "TODO-1", "status": "Open"})
+        with_closed = module._thread_permissions(thread, {"name": "TODO-1", "status": "Closed"})
+
+        self.assertTrue(without["can_convert"])
+        self.assertFalse(with_open["can_convert"])
+        self.assertTrue(with_open["can_close"])
+        self.assertTrue(with_open["can_reply"])
+        self.assertTrue(with_closed["can_convert"])
+
+    def test_followup_summary_prefers_the_linked_open_followup(self):
+        module, fake_frappe = load_mention_service([])
+        calls = []
+
+        def get_values(doctype, filters=None, fieldname="name", **kwargs):
+            calls.append((doctype, filters, fieldname, kwargs))
+            return [
+                FakeFrappeDict(name="TODO-NEWER", status="Open", date="2026-09-01"),
+                FakeFrappeDict(name="TODO-LINKED", status="Open", date="2026-08-30"),
+            ]
+
+        fake_frappe.db.get_values = get_values
+        thread = FakeFrappeDict(
+            status="Open", for_user="employee@example.com",
+            reference_doctype="Sales Order", reference_name="SO-1", converted_to_todo="TODO-LINKED",
+        )
+
+        self.assertEqual(
+            module._followup_summary(thread),
+            {"name": "TODO-LINKED", "status": "Open", "date": "2026-08-30"},
+        )
+        self.assertEqual(
+            calls[0][1],
+            {
+                "reference_type": "Sales Order",
+                "reference_name": "SO-1",
+                "allocated_to": "employee@example.com",
+                "status": "Open",
+            },
+        )
+        self.assertNotIn("for_update", calls[0][3])
+        self.assertIsNone(module._followup_summary(FakeFrappeDict(status="Closed")))
+        self.assertIsNone(module._followup_summary(FakeFrappeDict(status="Converted", converted_to_todo=None)))
+
+    def test_closing_a_waiting_message_returns_it_to_its_open_followup(self):
+        module, _ = load_mention_service([])
+        thread = MutableMentionThread(
+            name="THREAD-1", status="Open", converted_to_todo="TODO-OLD",
+            closed_at="x", closed_by="y", closed_via_followup=1, last_seen_event_key=None,
+        )
+        state_events = []
+
+        with patch.object(
+            module, "_append_state_event", side_effect=lambda *args: state_events.append(args[1:])
+        ):
+            changed = module._close_in_memory(thread, "event-9", FakeFrappeDict(name="TODO-OPEN"))
+
+        self.assertTrue(changed)
+        self.assertEqual(thread.status, "Converted")
+        self.assertEqual(thread.converted_to_todo, "TODO-OPEN")
+        self.assertEqual(thread.converted_by, "employee@example.com")
+        self.assertIsNone(thread.closed_at)
+        self.assertIsNone(thread.closed_by)
+        self.assertEqual(thread.closed_via_followup, 0)
+        self.assertEqual(thread.last_seen_event_key, "event-9")
+        self.assertEqual(state_events[0][0], "Converted")
+        self.assertIn("TODO-OPEN", state_events[0][1])
+
+    def test_closing_a_message_without_followup_still_closes_it(self):
+        module, _ = load_mention_service([])
+        thread = MutableMentionThread(name="THREAD-1", status="Open", converted_to_todo="TODO-DONE")
+
+        with patch.object(module, "_append_state_event"):
+            changed = module._close_in_memory(thread, "event-9", None)
+
+        self.assertTrue(changed)
+        self.assertEqual(thread.status, "Closed")
+        self.assertEqual(thread.closed_by, "employee@example.com")
+        self.assertEqual(thread.converted_to_todo, "TODO-DONE")
+
+    def test_close_locks_todos_before_the_thread_and_uses_only_a_matching_open_one(self):
+        module, _ = load_mention_service([])
+        order = []
+        snapshot = MutableMentionThread(
+            name="THREAD-1", status="Open", for_user="employee@example.com",
+            reference_doctype="Sales Order", reference_name="SO-1",
+            converted_to_todo="TODO-LINKED", last_event_key="event-1",
+        )
+        thread = MutableMentionThread(snapshot)
+        linked = FakeFrappeDict(
+            name="TODO-LINKED", status="Open", allocated_to="employee@example.com",
+            reference_type="Sales Order", reference_name="SO-1",
+        )
+        foreign = FakeFrappeDict(linked, name="TODO-FOREIGN", allocated_to="other@example.com")
+
+        def owned_thread(name, for_update=False):
+            order.append("thread-lock" if for_update else "thread-read")
+            return thread if for_update else snapshot
+
+        for todos, expected_status in (([foreign, linked], "Converted"), ([foreign], "Closed")):
+            order.clear()
+            thread.update(status="Open", converted_to_todo="TODO-LINKED")
+            with (
+                patch.object(module, "_savepoint", side_effect=lambda *args: nullcontext()),
+                patch.object(module, "_get_owned_thread", side_effect=owned_thread),
+                patch.object(module, "_get_reference_doc", return_value=FakeFrappeDict()),
+                patch.object(module, "_assert_expected_event", return_value="event-1"),
+                patch.object(
+                    module, "_lock_open_todos",
+                    side_effect=lambda row: order.append("todo-lock") or list(todos),
+                ),
+                patch.object(module, "_append_state_event"),
+                patch.object(module, "_serialize_thread", side_effect=lambda row: {"status": row.status}),
+            ):
+                result = module.close_mention("THREAD-1", "event-1")
+
+            with self.subTest(expected_status=expected_status):
+                self.assertEqual(order, ["thread-read", "todo-lock", "thread-lock"])
+                self.assertEqual(result, {"mention": {"status": expected_status}})
+
     def test_conversion_locks_all_matching_open_todos_before_thread_selection(self):
         module, fake_frappe = load_mention_service([])
         calls = []
