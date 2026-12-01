@@ -522,7 +522,33 @@ def mark_mention_seen(
         if thread.last_seen_event_key != value:
             thread.last_seen_event_key = value
             thread.save(ignore_permissions=True)
+        if normalized_seen:
+            _mark_bell_notifications_read(thread)
     return {"mention": _serialize_thread(thread)}
+
+
+def _mark_bell_notifications_read(thread) -> None:
+    """The message was read here, so its bell notifications are no longer news.
+
+    Same update the notification dropdown makes for one entry, for every mention
+    notification of this employee on this document.
+    """
+
+    if getattr(frappe.flags, "read_only", False):
+        return
+    frappe.db.set_value(
+        "Notification Log",
+        {
+            "for_user": thread.for_user,
+            "type": "Mention",
+            "document_type": thread.reference_doctype,
+            "document_name": thread.reference_name,
+            "read": 0,
+        },
+        "read",
+        1,
+        update_modified=False,
+    )
 
 
 def _insert_event(thread, values: dict[str, Any]):
@@ -840,6 +866,7 @@ def _reply(
             if close_after:
                 _close_in_memory(thread, expected_event_key, open_todo)
             thread.save(ignore_permissions=True)
+        _mark_bell_notifications_read(thread)
 
     return {
         "mention": _serialize_thread(thread),
@@ -893,6 +920,7 @@ def close_mention(thread_name: str, expected_last_event_key: str) -> dict[str, A
         expected_event_key = _assert_expected_event(thread, expected_last_event_key)
         if _close_in_memory(thread, expected_event_key, _open_followup_from(thread, locked_todos)):
             thread.save(ignore_permissions=True)
+        _mark_bell_notifications_read(thread)
     return {"mention": _serialize_thread(thread)}
 
 
@@ -1046,6 +1074,7 @@ def convert_mention_to_followup(
             thread.closed_via_followup = 0
             thread.last_seen_event_key = expected_event_key
             thread.save(ignore_permissions=True)
+        _mark_bell_notifications_read(thread)
 
     return {
         "mention": _serialize_thread(thread),

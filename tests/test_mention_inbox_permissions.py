@@ -55,6 +55,7 @@ class FakeMentionDatabase:
     def __init__(self, thread_rows: list[dict]):
         self.thread_rows = thread_rows
         self.get_values_calls: list[tuple[str, object, object, dict]] = []
+        self.set_value_calls: list[tuple] = []
         self.references = {
             (row.get("reference_doctype"), row.get("reference_name"))
             for row in thread_rows
@@ -63,6 +64,9 @@ class FakeMentionDatabase:
     def get_value(self, doctype, name, fieldname="name", **kwargs):
         name = name.get("name") if isinstance(name, dict) else name
         return name if (doctype, name) in self.references else None
+
+    def set_value(self, doctype, name, fieldname, value=None, **kwargs):
+        self.set_value_calls.append((doctype, name, fieldname, value, kwargs))
 
     def get_values(self, doctype, filters=None, fieldname="name", **kwargs):
         self.get_values_calls.append((doctype, filters, fieldname, kwargs))
@@ -139,6 +143,7 @@ def load_mention_service(
     fake_frappe.permission_calls = []
     # These cases cover the per-document path; the batched one has its own tests.
     fake_frappe.conf = {"followup_reference_batch_disabled": 1}
+    fake_frappe.flags = SimpleNamespace(read_only=False)
 
     def throw(message, exc_type=Exception):
         raise exc_type(message)
@@ -326,7 +331,7 @@ class MentionInboxPermissionTestCase(unittest.TestCase):
         self.assertEqual(thread.converted_to_todo, "TODO-DONE")
 
     def test_close_locks_todos_before_the_thread_and_uses_only_a_matching_open_one(self):
-        module, _ = load_mention_service([])
+        module, fake_frappe = load_mention_service([])
         order = []
         snapshot = MutableMentionThread(
             name="THREAD-1", status="Open", for_user="employee@example.com",
@@ -364,6 +369,65 @@ class MentionInboxPermissionTestCase(unittest.TestCase):
             with self.subTest(expected_status=expected_status):
                 self.assertEqual(order, ["thread-read", "todo-lock", "thread-lock"])
                 self.assertEqual(result, {"mention": {"status": expected_status}})
+                self.assertEqual(fake_frappe.db.set_value_calls[-1][0], "Notification Log")
+
+    BELL_FILTERS = {
+        "for_user": "employee@example.com",
+        "type": "Mention",
+        "document_type": "Sales Order",
+        "document_name": "SO-1",
+        "read": 0,
+    }
+
+    def _seen_thread(self):
+        return MutableMentionThread(
+            name="THREAD-1", status="Open", for_user="employee@example.com",
+            reference_doctype="Sales Order", reference_name="SO-1",
+            last_event_key="event-1", last_seen_event_key=None,
+        )
+
+    def test_reading_a_message_marks_its_bell_notifications_read(self):
+        module, fake_frappe = load_mention_service([])
+        thread = self._seen_thread()
+        with (
+            patch.object(module, "_savepoint", side_effect=lambda *args: nullcontext()),
+            patch.object(module, "_get_owned_thread", return_value=thread),
+            patch.object(module, "_get_reference_doc", return_value=FakeFrappeDict()),
+            patch.object(module, "_assert_expected_event", return_value="event-1"),
+            patch.object(module, "_serialize_thread", side_effect=lambda row: {}),
+        ):
+            module.mark_mention_seen("THREAD-1", 1, "event-1")
+            module.mark_mention_seen("THREAD-1", 1, "event-1")
+
+        self.assertEqual(thread.last_seen_event_key, "event-1")
+        self.assertEqual(thread.save_count, 1)
+        self.assertEqual(
+            fake_frappe.db.set_value_calls,
+            [("Notification Log", self.BELL_FILTERS, "read", 1, {"update_modified": False})] * 2,
+            "also when the thread was already seen: a notification may have arrived since",
+        )
+
+    def test_marking_a_message_unread_leaves_the_bell_alone(self):
+        module, fake_frappe = load_mention_service([])
+        thread = self._seen_thread()
+        thread.last_seen_event_key = "event-1"
+        with (
+            patch.object(module, "_savepoint", side_effect=lambda *args: nullcontext()),
+            patch.object(module, "_get_owned_thread", return_value=thread),
+            patch.object(module, "_get_reference_doc", return_value=FakeFrappeDict()),
+            patch.object(module, "_assert_expected_event", return_value="event-1"),
+            patch.object(module, "_serialize_thread", side_effect=lambda row: {}),
+        ):
+            module.mark_mention_seen("THREAD-1", 0, "event-1")
+
+        self.assertIsNone(thread.last_seen_event_key)
+        self.assertEqual(fake_frappe.db.set_value_calls, [])
+
+    def test_bell_is_not_written_on_a_read_only_site(self):
+        module, fake_frappe = load_mention_service([])
+        fake_frappe.flags.read_only = True
+        module._mark_bell_notifications_read(self._seen_thread())
+        self.assertEqual(fake_frappe.db.set_value_calls, [])
 
     def test_conversion_locks_all_matching_open_todos_before_thread_selection(self):
         module, fake_frappe = load_mention_service([])
