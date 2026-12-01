@@ -105,6 +105,19 @@ class AcceptanceAidTests(unittest.TestCase):
         self.assertEqual(row["only_in_policy"], [{"doctype": DOCTYPE, "name": "MR-05"}])
         self.assertEqual(row["only_in_direct"], [{"doctype": DOCTYPE, "name": "MR-04", "policy": "no_eligible_recipients"}])
 
+    def test_leftover_action_of_an_earlier_stage_is_not_a_difference(self):
+        # MR-04 moved on to Review; an open action still names its old stage.
+        self.site.actions.append(Row(name="WA-OLD-MR-04", reference_doctype=DOCTYPE, reference_name="MR-04", workflow_state="Draft"))
+        self.site.actions = [row for row in self.site.actions if row.name != "WA-MR-04"]
+        evaluator = self.site.evaluator()
+        original = evaluator.evaluate_action.side_effect
+        evaluator.evaluate_action.side_effect = lambda name: (
+            {"state": "excluded", "reason": "stale_workflow_action", "recipients": ()} if name == "WA-OLD-MR-04" else original(name)
+        )
+        report = self.site.run("compare", [SUP], 5, evaluator)
+        self.assertEqual(report["outdated_actions_skipped"], 1)
+        self.assertEqual(self.user(report, SUP)["only_in_direct"], [])
+
     def test_hidden_stages_are_not_sampled_and_the_reference_runs_once_per_action(self):
         evaluator = self.site.evaluator()
         self.site.run("compare", [SUP, PROD], 5, evaluator)
