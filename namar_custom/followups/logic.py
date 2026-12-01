@@ -28,7 +28,13 @@ MAX_RESULT_LENGTH = 4_000
 MAX_NOTE_LENGTH = 4_000
 MAX_REFERENCE_LENGTH = 140
 
-HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
+# A tag ends at the first ">" outside a quoted attribute value: saved mention
+# spans can hold an unescaped ">" inside data-value, and ending the tag there
+# left the rest of its attributes in the text. A tag whose quotes do not pair
+# up still ends at its first ">". No tag holds a bare "<": a stray one in
+# ordinary text keeps the text after it, and a long run of them is scanned
+# once instead of once per "<".
+HTML_TAG_PATTERN = re.compile(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^<>]*>""")
 SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 MENTION_EVENT_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MENTION_STALE_MESSAGE = (
