@@ -35,15 +35,15 @@ def get_followup_detail(todo_name: str):
 
 
 @frappe.whitelist(methods=["POST"])
-def complete_followup(todo_name: str, result: str):
+def complete_followup(todo_name: str, result: str = ""):
     return service.complete_followup(todo_name, result)
 
 
 @frappe.whitelist(methods=["POST"])
 def complete_and_schedule_next(
     todo_name: str,
-    result: str,
     next_date: str,
+    result: str = "",
     description: str | None = None,
     priority: str | None = None,
 ):
@@ -59,6 +59,11 @@ def complete_and_schedule_next(
 @frappe.whitelist(methods=["POST"])
 def reschedule_followup(todo_name: str, new_date: str):
     return service.reschedule_followup(todo_name, new_date)
+
+
+@frappe.whitelist(methods=["POST"])
+def close_stale_followups():
+    return service.close_stale_followups()
 
 
 @frappe.whitelist(methods=["POST"])

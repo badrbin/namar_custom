@@ -8,10 +8,13 @@ from namar_custom.followups.logic import (
     assignment_args,
     classify_followup,
     exact_close_args,
+    followup_group,
     normalize_bucket,
     normalize_date,
     normalize_priority,
     normalize_priority_filter,
+    open_followup_counts,
+    order_open_followups,
     page_window,
     pagination,
     plain_text,
@@ -40,9 +43,14 @@ class FollowupsLogicTestCase(unittest.TestCase):
             todo_filters("all", expected_user, "2026-08-16"),
             {"allocated_to": expected_user, "status": "Open"},
         )
+        # Overdue means recently overdue; older than 30 days is the stale group.
         self.assertEqual(
             todo_filters("overdue", expected_user, "2026-08-16")["date"],
-            ["<", "2026-08-16"],
+            ["between", ["2026-07-17", "2026-08-15"]],
+        )
+        self.assertEqual(
+            todo_filters("stale", expected_user, "2026-08-16")["date"],
+            ["<", "2026-07-17"],
         )
         self.assertEqual(
             todo_filters("today", expected_user, "2026-08-16")["date"],
@@ -56,6 +64,52 @@ class FollowupsLogicTestCase(unittest.TestCase):
             todo_filters("recent", expected_user, "2026-08-16"),
             {"allocated_to": expected_user, "status": "Closed"},
         )
+
+    def test_followup_groups_split_overdue_at_thirty_days(self):
+        today = "2026-12-01"
+        self.assertEqual(followup_group("2026-12-01", today), "today")
+        self.assertEqual(followup_group(date(2026, 12, 2), today), "upcoming")
+        self.assertEqual(followup_group("2026-11-30", today), "overdue")
+        self.assertEqual(followup_group("2026-11-01", today), "overdue")
+        self.assertEqual(followup_group("2026-10-31", today), "stale")
+        self.assertEqual(followup_group(None, today), "undated")
+        self.assertEqual(followup_group("", today), "undated")
+
+    def test_open_counts_keep_stale_out_of_the_working_list(self):
+        rows = [{"date": value} for value in ("2026-12-01", "2026-11-30", "2026-10-01", "2026-12-05", None)]
+        self.assertEqual(
+            open_followup_counts(rows, "2026-12-01"),
+            {"all": 4, "overdue": 1, "today": 1, "upcoming": 1, "stale": 1, "open": 5},
+        )
+        self.assertEqual(
+            open_followup_counts([], "2026-12-01"),
+            {"all": 0, "overdue": 0, "today": 0, "upcoming": 0, "stale": 0, "open": 0},
+        )
+
+    def test_working_order_is_today_then_latest_overdue_then_next(self):
+        rows = [
+            {"name": "old", "date": "2026-10-01", "modified": "1"},
+            {"name": "later", "date": "2026-12-20", "modified": "2"},
+            {"name": "week-ago", "date": "2026-11-24", "modified": "3"},
+            {"name": "today-first-touched", "date": "2026-12-01", "modified": "4"},
+            {"name": "yesterday", "date": "2026-11-30", "modified": "5"},
+            {"name": "today-last-touched", "date": "2026-12-01", "modified": "6"},
+            {"name": "tomorrow", "date": "2026-12-02", "modified": "7"},
+            {"name": "undated", "date": None, "modified": "8"},
+        ]
+
+        def names(bucket):
+            return [row["name"] for row in order_open_followups(rows, bucket, "2026-12-01")]
+
+        self.assertEqual(
+            names("all"),
+            ["today-last-touched", "today-first-touched", "yesterday", "week-ago", "tomorrow", "later", "undated"],
+        )
+        self.assertEqual(names("overdue"), ["yesterday", "week-ago"])
+        self.assertEqual(names("stale"), ["old"])
+        self.assertEqual(names("open")[-1], "old")
+        with self.assertRaises(ValueError):
+            order_open_followups(rows, "recent", "2026-12-01")
 
     def test_followup_classification(self):
         today = "2026-08-16"

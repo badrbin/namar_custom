@@ -1060,6 +1060,8 @@ def convert_mention_to_followup(
                 normalized_date,
                 priority=normalized_priority,
                 allocated_to=user,
+                # The follow-up answers whoever sent the message.
+                requested_by=thread.latest_from_user,
             )
             todo = frappe.get_doc("ToDo", created["followup"]["name"])
 

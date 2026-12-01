@@ -27,6 +27,8 @@ from namar_custom.followups.logic import (
     normalize_priority_filter,
     normalize_search,
     normalize_search_scope,
+    open_followup_counts,
+    order_open_followups,
     page_window,
     pagination,
     plain_text,
@@ -47,12 +49,18 @@ TODO_FIELDS = (
     "allocated_to",
     "assigned_by",
     "assigned_by_full_name",
+    "sender",
     "role",
     "reference_type",
     "reference_name",
     "creation",
     "modified",
 )
+
+# One employee's open follow-ups are read together so that they can be grouped
+# and ordered; real lists are a few hundred at most.
+OPEN_FOLLOWUP_LIMIT = 2000
+STALE_CLOSE_BATCH = 50
 
 WORKFLOW_ACTION_FIELDS = (
     "name",
@@ -142,12 +150,43 @@ def _readable_reference_title(
     return title
 
 
+def _requester(values: dict[str, Any]) -> tuple[Any, Any]:
+    """Who asked for the follow-up.
+
+    A follow-up made from a message is assigned by the employee to themself, so
+    "assigned by" would only repeat their own name. ToDo's standard ``sender``
+    carries the employee who sent the message.
+    """
+
+    sender = clean_text(values.get("sender"), MAX_REFERENCE_LENGTH)
+    if sender and sender != values.get("allocated_to"):
+        full_name = frappe.db.get_value("User", sender, "full_name")
+        if full_name is not None:
+            return sender, full_name or sender
+    return values.get("assigned_by"), values.get("assigned_by_full_name")
+
+
+def _remember_requester(todo_name: str, requested_by: Any, assignee: str) -> None:
+    requester = clean_text(requested_by, MAX_REFERENCE_LENGTH)
+    if not requester or requester == assignee:
+        return
+
+    # ``sender`` is validated as an email address whenever the ToDo is saved.
+    if not frappe.utils.validate_email_address(requester) or not frappe.db.get_value(
+        "User", requester, "name"
+    ):
+        return
+    frappe.db.set_value("ToDo", todo_name, "sender", requester, update_modified=False)
+
+
 def _serialize_todo(
     todo,
     current_date: str | None = None,
     reference_title_cache: dict[tuple[str, str], str] | None = None,
 ) -> dict[str, Any]:
     values = _todo_values(todo)
+    values["requested_by"], values["requested_by_full_name"] = _requester(values)
+    values.pop("sender", None)
     values["description"] = plain_text(values.get("description"), MAX_DESCRIPTION_LENGTH)
     values["description_format"] = "plain_text"
     values["allocated_to_full_name"] = (
@@ -296,7 +335,7 @@ def _followup_search_filters(search: str, search_scope: str = "all") -> list[lis
     fields = {
         "document": ("reference_name",),
         "doctype": ("reference_type",),
-        "employee": ("assigned_by", "assigned_by_full_name"),
+        "employee": ("assigned_by", "assigned_by_full_name", "sender"),
         "content": ("description",),
         "all": (
             "description",
@@ -304,6 +343,7 @@ def _followup_search_filters(search: str, search_scope: str = "all") -> list[lis
             "reference_name",
             "assigned_by",
             "assigned_by_full_name",
+            "sender",
         ),
     }
     return [["ToDo", fieldname, "like", pattern] for fieldname in fields[search_scope]]
@@ -441,15 +481,29 @@ def get_my_followups_counts() -> dict[str, Any]:
     return result
 
 
-def _followup_counts(user: str, current_date: str, priority: str = "") -> dict[str, int]:
-    counts = {
-        bucket: frappe.db.count(
-            "ToDo",
-            filters=_logic(todo_filters, bucket, user, current_date, priority),
-        )
-        for bucket in ("all", "overdue", "today", "upcoming", "recent")
-    }
-    counts["open"] = counts["all"]
+def _open_followup_rows(user: str, priority: str = "", search_filters: list | None = None) -> list[Any]:
+    # get_list keeps the Permission Query applied in addition to the assignee.
+    filters: dict[str, Any] = {"allocated_to": user, "status": "Open"}
+    if priority:
+        filters["priority"] = priority
+    return frappe.get_list(
+        "ToDo",
+        fields=list(TODO_FIELDS),
+        filters=filters,
+        or_filters=search_filters or [],
+        order_by="date asc, modified desc",
+        limit_start=0,
+        limit_page_length=OPEN_FOLLOWUP_LIMIT,
+    )
+
+
+def _followup_counts(user: str, current_date: str, priority: str = "", open_rows: list | None = None) -> dict[str, int]:
+    rows = open_rows if open_rows is not None else _open_followup_rows(user, priority)
+    counts = _logic(open_followup_counts, rows, current_date)
+    counts["recent"] = frappe.db.count(
+        "ToDo",
+        filters=_logic(todo_filters, "recent", user, current_date, priority),
+    )
     return counts
 
 
@@ -472,24 +526,38 @@ def get_followups(
     normalized_priority = _logic(normalize_priority_filter, priority)
     start, length, query_length = page_window(limit_start, page_length)
     current_date = nowdate()
-    filters = _logic(todo_filters, normalized_bucket, user, current_date, normalized_priority)
-    order_by = "modified desc" if normalized_bucket == "recent" else "date asc, modified desc"
+    search_filters = _followup_search_filters(normalized_search, normalized_search_scope)
 
-    rows = frappe.get_list(
-        "ToDo",
-        fields=list(TODO_FIELDS),
-        filters=filters,
-        or_filters=_followup_search_filters(normalized_search, normalized_search_scope),
-        order_by=order_by,
-        limit_start=start,
-        limit_page_length=query_length,
-    )
+    if normalized_bucket == "recent":
+        rows = frappe.get_list(
+            "ToDo",
+            fields=list(TODO_FIELDS),
+            filters=_logic(todo_filters, normalized_bucket, user, current_date, normalized_priority),
+            or_filters=search_filters,
+            order_by="modified desc",
+            limit_start=start,
+            limit_page_length=query_length,
+        )
+        counts = _followup_counts(user, current_date, normalized_priority)
+    else:
+        # The working list is grouped and ordered here: due today, then what became
+        # overdue most recently, then what comes next. Stale follow-ups stand apart.
+        matching = _open_followup_rows(user, normalized_priority, search_filters)
+        counts = _followup_counts(
+            user,
+            current_date,
+            normalized_priority,
+            open_rows=None if normalized_search else matching,
+        )
+        ordered = _logic(order_open_followups, matching, normalized_bucket, current_date)
+        rows = ordered[start : start + query_length]
+
     reference_title_cache: dict[tuple[str, str], str] = {}
     serialized = [
         _serialize_todo(row, current_date, reference_title_cache)
-        for row in rows
+        for row in rows[:length]
     ]
-    result = pagination(serialized, start, length)
+    result = pagination([*serialized, *rows[length:]], start, length)
     result.update(
         {
             "bucket": normalized_bucket,
@@ -497,7 +565,7 @@ def get_followups(
             "search_scope": normalized_search_scope,
             "priority": normalized_priority,
             "today": current_date,
-            "counts": _followup_counts(user, current_date, normalized_priority),
+            "counts": counts,
         }
     )
     return result
@@ -518,8 +586,20 @@ def get_followup_detail(todo_name: str) -> dict[str, Any]:
     }
 
 
-def complete_followup(todo_name: str, result: str) -> dict[str, Any]:
-    result_text = _required(result, "نتيجة المتابعة", MAX_RESULT_LENGTH)
+def _optional_result(result: Any) -> str:
+    """The result is the employee's to give; closing never waits for a filler word."""
+
+    text = clean_text(result)
+    if len(text) > MAX_RESULT_LENGTH:
+        frappe.throw(
+            f"نتيجة المتابعة تتجاوز الحد الأعلى وهو {MAX_RESULT_LENGTH} حرفًا",
+            frappe.ValidationError,
+        )
+    return text
+
+
+def complete_followup(todo_name: str, result: str = "") -> dict[str, Any]:
+    result_text = _optional_result(result)
     todo = _get_owned_todo(
         todo_name,
         require_open=True,
@@ -527,17 +607,16 @@ def complete_followup(todo_name: str, result: str) -> dict[str, Any]:
         for_update=True,
     )
     reference_doc = _get_reference_doc(todo)
-    comment = _add_timeline_comment(
-        reference_doc,
-        "نتيجة المتابعة",
-        result_text,
-        MAX_RESULT_LENGTH,
+    comment = (
+        _add_timeline_comment(reference_doc, "نتيجة المتابعة", result_text, MAX_RESULT_LENGTH)
+        if result_text
+        else None
     )
     _close_exact_todo(todo)
     completed = frappe.get_doc("ToDo", todo.name)
     return {
         "followup": _serialize_todo(completed),
-        "result_comment": _serialize_comment(comment),
+        "result_comment": _serialize_comment(comment) if comment else None,
     }
 
 
@@ -551,7 +630,7 @@ def complete_and_schedule_next(
     # Import محلي لتجنب دوران mentions.service -> followups.service.
     from namar_custom.mentions import events as mention_events
 
-    result_text = _required(result, "نتيجة المتابعة", MAX_RESULT_LENGTH)
+    result_text = _optional_result(result)
     normalized_next_date = _logic(normalize_date, next_date, "تاريخ المتابعة القادمة")
     todo = _get_owned_todo(
         todo_name,
@@ -594,11 +673,10 @@ def complete_and_schedule_next(
     savepoint = f"followups_next_{uuid4().hex[:12]}"
     frappe.db.savepoint(savepoint)
     try:
-        result_comment = _add_timeline_comment(
-            reference_doc,
-            "نتيجة المتابعة",
-            result_text,
-            MAX_RESULT_LENGTH,
+        result_comment = (
+            _add_timeline_comment(reference_doc, "نتيجة المتابعة", result_text, MAX_RESULT_LENGTH)
+            if result_text
+            else None
         )
         with mention_events.suppress_todo_mention_sync(todo.name):
             _close_exact_todo(todo)
@@ -633,6 +711,8 @@ def complete_and_schedule_next(
                 "لم يتم إنشاء المتابعة القادمة؛ لم تُغلق المتابعة الحالية",
                 frappe.ValidationError,
             )
+        # The next follow-up answers the same request.
+        _remember_requester(next_name, todo.get("sender"), todo.allocated_to)
         next_todo = frappe.get_doc("ToDo", next_name)
         mention_events.transfer_linked_mentions_to_next_todo(todo, next_todo)
     except Exception:
@@ -645,7 +725,7 @@ def complete_and_schedule_next(
     return {
         "completed_followup": _serialize_todo(completed),
         "next_followup": _serialize_todo(next_todo),
-        "result_comment": _serialize_comment(result_comment),
+        "result_comment": _serialize_comment(result_comment) if result_comment else None,
     }
 
 
@@ -693,6 +773,7 @@ def create_followup(
     due_date: str,
     priority: str = "Medium",
     allocated_to: str | None = None,
+    requested_by: str | None = None,
 ) -> dict[str, Any]:
     user = _assert_authenticated()
     args = _logic(
@@ -741,7 +822,52 @@ def create_followup(
     )
     if not todo_name:
         frappe.throw("لم يتم إنشاء المتابعة", frappe.ValidationError)
+    _remember_requester(todo_name, requested_by, assignee)
     return {"followup": _serialize_todo(frappe.get_doc("ToDo", todo_name))}
+
+
+def _close_stale_todo(todo) -> None:
+    """Close an old follow-up even when its document can no longer be opened."""
+
+    savepoint = f"followups_stale_{uuid4().hex[:12]}"
+    frappe.db.savepoint(savepoint)
+    try:
+        with quiet_reference_errors(frappe):
+            _close_exact_todo(todo)
+    except (frappe.DoesNotExistError, frappe.PermissionError):
+        frappe.db.rollback(save_point=savepoint)
+        todo.reload()
+        todo.status = "Closed"
+        todo.save()
+    else:
+        frappe.db.release_savepoint(savepoint)
+
+
+def close_stale_followups() -> dict[str, Any]:
+    """Close a batch of the employee's own stale follow-ups; the page repeats until none is left."""
+
+    user = _assert_authenticated()
+    filters = _logic(todo_filters, "stale", user, nowdate())
+    rows = frappe.get_list(
+        "ToDo",
+        fields=["name"],
+        filters=filters,
+        order_by="date asc, modified asc",
+        limit_start=0,
+        limit_page_length=STALE_CLOSE_BATCH,
+    )
+    closed = 0
+    for row in rows:
+        todo = _get_owned_todo(row.get("name"), require_open=True, require_write=True, for_update=True)
+        _close_stale_todo(todo)
+        closed += 1
+    remaining = frappe.get_list(
+        "ToDo", fields=["count(name) as count"], filters=filters, limit_page_length=1
+    )
+    return {
+        "closed": closed,
+        "remaining": int((remaining[0].get("count") if remaining else 0) or 0),
+    }
 
 
 def get_approvals(
