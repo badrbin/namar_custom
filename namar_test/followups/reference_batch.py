@@ -95,6 +95,8 @@ class ReferenceBatch:
         self._readable: dict[tuple[str, str], bool] = {}
         self._titles: dict[tuple[str, str], str] = {}
         self._restricted: frozenset[str] | None = None
+        # DocTypes that were answered document by document; for diagnostics.
+        self.per_document: set[str] = set()
         conf = getattr(frappe, "conf", None) or {}
         self._enabled = conf.get(DISABLE_CONFIG_KEY) not in (True, 1, "1")
 
@@ -109,6 +111,7 @@ class ReferenceBatch:
         for doctype, names in pending.items():
             if self._enabled and self._load_batched(doctype, list(names)):
                 continue
+            self.per_document.add(doctype)
             for name in names:
                 self._readable[(doctype, name)] = can_read_reference(self.frappe, self.user, doctype, name)
 
@@ -133,7 +136,9 @@ class ReferenceBatch:
             )
         )
 
-    def _restricted_doctypes(self) -> frozenset[str]:
+    def restricted_doctypes(self) -> frozenset[str]:
+        """The DocTypes on which this employee has User Permissions."""
+
         if self._restricted is None:
             self._restricted = _user_permission_doctypes(self.frappe, self.user)
         return self._restricted
@@ -165,7 +170,7 @@ class ReferenceBatch:
 
     def _evaluate(self, doctype: str, meta, names: list[str]) -> tuple[dict[str, bool], dict[str, str]]:
         frappe = self.frappe
-        restricted = self._restricted_doctypes()
+        restricted = self.restricted_doctypes()
         title_field = meta.get_title_field() if self.with_titles else None
         if title_field == "name":
             title_field = None

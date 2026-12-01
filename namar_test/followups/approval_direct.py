@@ -436,6 +436,12 @@ def read_detail(user: str, key: Any) -> dict[str, Any]:
         row[group["title_field"]] = document.get(group["title_field"])
     if group["entry_field"]:
         row[group["entry_field"]] = document.get(group["entry_field"])
+    # A stage that cancels the document; the page asks for it with more weight.
+    cancelling = {
+        state_row.get("state")
+        for state_row in group["workflow"].get("states") or ()
+        if str(state_row.get("doc_status") or "0").strip() == "2"
+    }
     return {
         "item": _serialize(group, row),
         "document": document,
@@ -444,6 +450,7 @@ def read_detail(user: str, key: Any) -> dict[str, Any]:
                 "action": transition.get("action"),
                 "next_state": transition.get("next_state"),
                 "allowed": transition.get("allowed"),
+                "cancels": transition.get("next_state") in cancelling,
             }
             for transition in transitions
             if transition.get("action")

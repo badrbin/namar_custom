@@ -54,7 +54,7 @@ function makePage() {
   const page = Object.create(context.Page.prototype);
   page.api = "namar_test.followups.api";
   page.state = {
-    source: "approvals", bucket: "all", search: "", search_scope: "all", priority: "",
+    source: "approvals", bucket: "all", search: "", search_scope: "all",
     items: [{ name: "OLD-ACTION" }], counts: { open: 78, all: 78 }, total: 78,
     selected_name: "OLD-ACTION", detail: { name: "OLD-ACTION", reference_name: "PRIVATE-OLD" },
     has_more: true, next_start: 25, page_length: 25, list_status: "ready", detail_status: "ready",

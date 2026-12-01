@@ -22,7 +22,6 @@ class NamarMyFollowups {
 			bucket: deep_link.bucket,
 			search: "",
 			search_scope: "all",
-			priority: "",
 			items: [],
 			counts: {},
 			total: null,
@@ -55,6 +54,7 @@ class NamarMyFollowups {
 		this.approval_refresh_timer = null;
 		this.approval_retry_attempt = 0;
 		this.approval_direct = false;
+		this.stale_after_days = 30;
 		this.build();
 		this.bind_events();
 		this.bind_approval_updates();
@@ -141,9 +141,6 @@ class NamarMyFollowups {
 									</button>
 								</div>
 							</div>
-							<button type="button" class="mf-icon-button mf-filter-button" aria-label="${this.escape(__("تصفية حسب الأولوية"))}" title="${this.escape(__("تصفية حسب الأولوية"))}">
-								${this.icon("filter", "sm")}
-							</button>
 						</div>
 						<div class="mf-filter-bar" role="tablist" aria-label="${this.escape(__("تصفية قائمة العمل"))}"></div>
 						<div class="mf-queue-list" role="listbox" aria-live="polite"></div>
@@ -162,7 +159,6 @@ class NamarMyFollowups {
 		this.$search = this.$root.find(".mf-search-input");
 		this.$search_scope = this.$root.find(".mf-search-scope");
 		this.$clear_search = this.$root.find(".mf-clear-search");
-		this.$root.find(".mf-filter-button").prop("hidden", this.state.source !== "followups");
 		this.render_search_scope();
 		this.render_source_counts();
 		this.render_filters();
@@ -230,7 +226,6 @@ class NamarMyFollowups {
 		}
 		if (source === "followups") {
 			args.bucket = "all";
-			args.priority = "";
 			return this.call("get_followups", args);
 		}
 		return this.call("get_my_followups_counts", {}).then((response) => {
@@ -386,10 +381,6 @@ class NamarMyFollowups {
 	}
 
 	sync_source_count_from_list(source, payload) {
-		if (source === "followups" && this.state.priority) {
-			this.load_source_count("followups");
-			return false;
-		}
 		const value = payload?.counts?.open;
 		const count = Number(value);
 		if (
@@ -476,7 +467,6 @@ class NamarMyFollowups {
 		this.$root.on("click", ".mf-retry-list", () => {
 			this.load_list({ preserve_selection: true });
 		});
-		this.$root.on("click", ".mf-filter-button", () => this.show_priority_filter());
 
 		this.$root.on("click", ".mf-queue-item", (event) => {
 			this.select_item($(event.currentTarget).data("name"), true);
@@ -496,8 +486,16 @@ class NamarMyFollowups {
 		this.$root.on("click", ".mf-complete", () => this.complete_followup());
 		this.$root.on("click", ".mf-complete-next", () => this.complete_and_schedule_next());
 		this.$root.on("click", ".mf-reschedule", () => this.reschedule_followup());
-		this.$root.on("click", ".mf-add-note", () => this.add_note());
+		this.$root.on("click", ".mf-result-chip", (event) => {
+			this.use_result_shortcut(event.currentTarget.getAttribute("data-result"));
+		});
+		this.$root.on("input", ".mf-result-input", () => this.sync_result_shortcuts());
+		this.$root.on("click", ".mf-open-stale", () => this.change_bucket("stale"));
+		this.$root.on("click", ".mf-close-stale", () => this.close_stale_followups());
 		this.$root.on("click", ".mf-open-approval", () => this.open_approval());
+		this.$root.on("click", ".mf-approval-action", (event) => {
+			this.apply_approval_action(event.currentTarget.getAttribute("data-action"));
+		});
 		this.$root.on("click", ".mf-mention-picker-trigger", () => this.open_reply_mention_picker());
 		this.$root.on("click", ".mf-mention-reply", () => this.reply_to_mention(false));
 		this.$root.on("click", ".mf-mention-reply-close", () => this.reply_to_mention(true));
@@ -517,17 +515,11 @@ class NamarMyFollowups {
 		this.selected_by_source[this.state.source] = this.state.selected_name;
 		this.state.source = source;
 		if (source !== "mentions" || update_url) this.pending_thread = "";
-		const allowed_buckets = source === "mentions"
-			? ["open", "unread", "converted", "closed"]
-			: source === "followups"
-				? ["all", "overdue", "today", "upcoming"]
-				: ["all"];
-		this.state.bucket = allowed_buckets.includes(bucket)
+		this.state.bucket = this.allowed_buckets(source).includes(bucket)
 			? bucket
 			: source === "mentions" ? "open" : "all";
 		this.state.search = "";
 		this.state.search_scope = "all";
-		this.state.priority = "";
 		this.state.selected_name = this.selected_by_source[source];
 		this.state.detail = null;
 		this.state.items = [];
@@ -541,9 +533,6 @@ class NamarMyFollowups {
 		this.$search.val("");
 		this.$clear_search.prop("hidden", true);
 		this.render_search_scope();
-		this.$root.find(".mf-filter-button")
-			.prop("hidden", source !== "followups")
-			.removeClass("is-active");
 		this.$search.attr("placeholder", this.search_placeholder());
 		this.$root.find(".mf-page-copy p").text(this.source_intro());
 		this.$root.find(".mf-source-btn").each((_, button) => {
@@ -571,43 +560,16 @@ class NamarMyFollowups {
 		$tabs.eq(next).trigger("focus").trigger("click");
 	}
 
-	show_priority_filter() {
-		if (this.state.source !== "followups") return;
-		const dialog = new frappe.ui.Dialog({
-			title: __("تصفية المتابعات"),
-			fields: [
-				{
-					fieldname: "priority",
-					fieldtype: "Select",
-					label: __("الأولوية"),
-					options: [
-						{ label: __("كل الأولويات"), value: "" },
-						{ label: __("مرتفعة"), value: "High" },
-						{ label: __("متوسطة"), value: "Medium" },
-						{ label: __("منخفضة"), value: "Low" },
-					],
-					default: this.state.priority,
-				},
-			],
-			primary_action_label: __("تطبيق"),
-			primary_action: (values) => {
-				this.state.priority = values.priority || "";
-				this.$root.find(".mf-filter-button").toggleClass("is-active", Boolean(this.state.priority));
-				dialog.hide();
-				this.load_list();
-			},
-		});
-		dialog.show();
+	allowed_buckets(source) {
+		if (source === "mentions") return ["open", "unread", "converted", "closed"];
+		// "stale": follow-ups whose date passed long ago, kept apart from the working list.
+		if (source === "followups") return ["all", "overdue", "today", "upcoming", "stale"];
+		return ["all"];
 	}
 
 	change_bucket(bucket, { update_url = true } = {}) {
 		if (this.state.action_busy) return;
-		const allowed = this.state.source === "mentions"
-			? ["open", "unread", "converted", "closed"]
-			: this.state.source === "followups"
-				? ["all", "overdue", "today", "upcoming"]
-				: ["all"];
-		if (!allowed.includes(bucket) || bucket === this.state.bucket) {
+		if (!this.allowed_buckets(this.state.source).includes(bucket) || bucket === this.state.bucket) {
 			return;
 		}
 		this.state.bucket = bucket;
@@ -677,7 +639,6 @@ class NamarMyFollowups {
 			} else if (this.state.source === "followups") {
 				method = "get_followups";
 				args.bucket = this.state.bucket;
-				args.priority = this.state.priority;
 			}
 
 			const response = await this.call(method, args, api);
@@ -700,6 +661,7 @@ class NamarMyFollowups {
 			this.state.has_more = payload.has_more;
 			this.state.next_start = payload.next_start;
 			this.state.limit_start = this.state.items.length;
+			if (source === "followups" && payload.stale_after_days) this.stale_after_days = payload.stale_after_days;
 			this.state.list_status = "ready";
 			this.state.loading_more = false;
 			this.last_loaded_at = Date.now();
@@ -845,7 +807,7 @@ class NamarMyFollowups {
 
 	render_filters() {
 		if (this.state.source === "mentions") {
-			this.$filters.removeClass("is-approvals").addClass("is-mentions");
+			this.$filters.removeClass("is-approvals has-stale").addClass("is-mentions");
 			const filters = [
 				{ key: "open", label: __("تحتاج قرارًا") },
 				{ key: "unread", label: __("غير مقروءة") },
@@ -872,22 +834,28 @@ class NamarMyFollowups {
 					: known_total === null || known_total === undefined
 						? `${this.state.items.length}${this.state.has_more ? "+" : ""}`
 						: this.number(known_total);
-			this.$filters.removeClass("is-mentions").addClass("is-approvals").html(`
+			this.$filters.removeClass("is-mentions has-stale").addClass("is-approvals").html(`
 				<button type="button" class="mf-filter-btn is-active" data-bucket="all" role="tab" aria-selected="true">
 					<span>${this.escape(__("بانتظار مراجعتي"))}</span>
 					<strong>${this.escape(total)}</strong>
 				</button>
+				${this.approval_direct ? `<p class="mf-filter-hint">${this.escape(__("الأقدم في مرحلته أولًا"))}</p>` : ""}
 			`);
 			return;
 		}
 
 		this.$filters.removeClass("is-approvals is-mentions");
 		const filters = [
-			{ key: "all", label: __("الكل") },
+			{ key: "all", label: __("الحالية") },
 			{ key: "overdue", label: __("متأخرة") },
 			{ key: "today", label: __("اليوم") },
 			{ key: "upcoming", label: __("قادمة") },
 		];
+		// Old follow-ups stand apart, and only while there are any.
+		if (this.count_for("stale") > 0 || this.state.bucket === "stale") {
+			filters.push({ key: "stale", label: __("قديمة") });
+		}
+		this.$filters.toggleClass("has-stale", filters.length > 4);
 		this.$filters.html(
 			filters
 				.map((filter) => {
@@ -951,6 +919,16 @@ class NamarMyFollowups {
 
 	render_list() {
 		this.$list.attr("aria-busy", "false");
+		const followups = this.state.source === "followups";
+		const stale_count = followups && !this.state.search ? this.count_for("stale") : 0;
+		// The working list ends with one line for the old follow-ups; their own
+		// list starts with the way to close them all.
+		const stale_summary = stale_count > 0 && this.state.bucket === "all" && !this.state.has_more
+			? this.stale_summary_markup(stale_count)
+			: "";
+		const stale_banner = stale_count > 0 && this.state.bucket === "stale"
+			? this.stale_banner_markup(stale_count)
+			: "";
 		if (!this.state.items.length) {
 			const is_search = Boolean(this.state.search);
 			const empty_title = this.state.source === "mentions" ? __("صندوق الوارد فارغ") : __("قائمة العمل فارغة");
@@ -965,13 +943,53 @@ class NamarMyFollowups {
 				message: is_search
 					? __("جرّب عبارة بحث أخرى أو امسح البحث.")
 					: empty_message,
-			}));
+			}) + stale_summary);
 			this.$pagination.empty();
 			return;
 		}
 
-		this.$list.html(this.state.items.map((item) => this.render_queue_item(item)).join(""));
+		this.$list.html(
+			stale_banner + this.state.items.map((item) => this.render_queue_item(item)).join("") + stale_summary
+		);
 		this.render_pagination();
+	}
+
+	stale_age_text() {
+		return __("فات موعدها بأكثر من {0} يومًا", [this.stale_after_days]);
+	}
+
+	followups_count_label(count) {
+		const total = this.number(count);
+		if (total === 1) return __("متابعة واحدة");
+		if (total === 2) return __("متابعتان");
+		return total >= 3 && total <= 10 ? __("{0} متابعات", [total]) : __("{0} متابعة", [total]);
+	}
+
+	stale_summary_markup(count) {
+		return `
+			<button type="button" class="mf-stale-summary mf-open-stale">
+				<span class="mf-stale-summary-copy">
+					<strong>${this.escape(__("قديمة: {0}", [this.followups_count_label(count)]))}</strong>
+					<small>${this.escape(this.stale_age_text())}</small>
+				</span>
+				<span class="mf-stale-summary-open">${this.escape(__("عرض"))}</span>
+			</button>
+		`;
+	}
+
+	stale_banner_markup(count) {
+		return `
+			<div class="mf-stale-banner" role="group" aria-label="${this.escape_attr(__("المتابعات القديمة"))}">
+				<p class="mf-stale-banner-copy">
+					<strong>${this.escape(this.followups_count_label(count))}</strong>
+					<span class="mf-stale-banner-text">${this.escape(this.stale_age_text())}</span>
+				</p>
+				<button type="button" class="mf-action-btn is-secondary mf-close-stale">
+					${this.icon("tick", "sm")}
+					<span>${this.escape(__("أغلق الكل"))}</span>
+				</button>
+			</div>
+		`;
 	}
 
 	render_queue_item(item) {
@@ -988,28 +1006,35 @@ class NamarMyFollowups {
 			item.document_title
 		);
 		const display_party = party && party !== reference_name ? party : "";
-		const requester = this.first(
-			item.assigned_by_full_name,
-			item.requested_by_name,
-			item.owner_name,
-			item.assigned_by,
-			item.requested_by,
-			item.user
-		);
-		const role = this.first(
-			item.role,
-			item.allocated_to_role,
-			item.owner_role,
-			item.department,
-			item.allocated_to_full_name,
-			item.assignee_name,
-			this.user_display(item.allocated_to)
-		);
+		const approvals = this.state.source === "approvals";
+		// A follow-up names who asked for it; the employee's own name says nothing on their own list.
+		const asked_by = approvals ? null : this.followup_requester(item);
+		const requester = approvals
+			? this.first(
+				item.assigned_by_full_name,
+				item.requested_by_name,
+				item.owner_name,
+				item.assigned_by,
+				item.requested_by,
+				item.user
+			)
+			: asked_by.name;
+		const role = approvals
+			? this.first(
+				item.role,
+				item.allocated_to_role,
+				item.owner_role,
+				item.department,
+				item.allocated_to_full_name,
+				item.assignee_name,
+				this.user_display(item.allocated_to)
+			)
+			: this.first(item.role, item.allocated_to_role, item.department);
 		const due = this.due_meta(item);
 		const is_active = String(name) === String(this.state.selected_name);
-		const type_icon = this.state.source === "approvals" ? "review" : this.reference_icon(item);
-		const requester_label = this.state.source === "approvals" ? __("مخصص إلى:") : __("طلب بواسطة:");
-		const last_activity = this.state.source === "approvals" ? this.format_age(item.last_activity) : "";
+		const type_icon = approvals ? "review" : this.reference_icon(item);
+		const requester_label = approvals ? __("مخصص إلى:") : __("طلب بواسطة:");
+		const waiting = approvals ? this.approval_waiting_label(item) : "";
 
 		return `
 			<article class="mf-queue-item ${is_active ? "is-active" : ""}" data-name="${this.escape_attr(name)}"
@@ -1020,17 +1045,34 @@ class NamarMyFollowups {
 					${reference_name || display_party ? `<p class="mf-reference-line">${this.join_meta([reference_name, display_party])}</p>` : ""}
 					${due.label ? `<p class="mf-due-line is-${due.tone}"><span class="mf-due-dot" aria-hidden="true"></span>${this.escape(due.label)}</p>` : ""}
 					${role ? `<p class="mf-role-line">${this.escape(role)}</p>` : ""}
-					${last_activity ? `<p class="mf-role-line">${this.escape(__("آخر تحديث {0}", [last_activity]))}</p>` : ""}
+					${waiting ? `<p class="mf-role-line mf-waiting-line">${this.escape(waiting)}</p>` : ""}
 					${requester ? `
 						<div class="mf-requester">
-							${this.avatar(item, requester)}
+							${approvals ? this.avatar(item, requester) : this.mention_avatar(asked_by.user, requester)}
 							<span>${this.escape(requester_label)} ${this.escape(requester)}</span>
 						</div>
 					` : ""}
-					${this.state.source === "approvals" ? this.approval_routing_notice(item) : ""}
+					${approvals ? this.approval_routing_notice(item) : ""}
 				</div>
 			</article>
 		`;
+	}
+
+	followup_requester(item) {
+		const user = this.first(item.requested_by, item.assigned_by);
+		const assignee = this.first(item.allocated_to, frappe.session?.user);
+		if (!user || user === assignee) return { user: "", name: "" };
+		const full_name = user === item.requested_by ? item.requested_by_full_name : item.assigned_by_full_name;
+		return { user, name: this.first(full_name, this.user_display(user)) };
+	}
+
+	approval_waiting_label(item) {
+		// Since when the document has been in its stage; the last change stands in
+		// where the site does not record that.
+		const entered = this.format_age(item.waiting_since);
+		if (entered) return __("دخل المرحلة {0}", [entered]);
+		const updated = this.format_age(item.last_activity);
+		return updated ? __("آخر تحديث {0}", [updated]) : "";
 	}
 
 	render_mention_queue_item(item) {
@@ -1411,11 +1453,7 @@ class NamarMyFollowups {
 			this.priority_label(detail.priority)
 		);
 		const role = this.first(detail.role, detail.allocated_to_role, detail.department);
-		const assigned_name = this.first(
-			detail.allocated_to_full_name,
-			detail.assignee_name,
-			this.user_display(detail.allocated_to)
-		);
+		const asked_by = this.followup_requester(detail);
 		const requested = this.first(
 			detail.required_action,
 			detail.requested_action,
@@ -1428,7 +1466,6 @@ class NamarMyFollowups {
 		const permissions = detail.permissions || {};
 		const can_complete = permissions.can_complete !== false;
 		const can_reschedule = permissions.can_reschedule !== false;
-		const can_add_note = permissions.can_add_note !== false;
 		const can_schedule_next = can_complete && detail.has_linked_reference !== false;
 		const display_reference_title = reference_title && reference_title !== reference_name
 			? reference_title
@@ -1460,7 +1497,8 @@ class NamarMyFollowups {
 						<h2>${this.escape(title)}</h2>
 						<div class="mf-detail-meta">
 							${type ? `<span>${this.icon("clipboard", "xs")}${this.escape(type)}</span>` : ""}
-							${role || assigned_name ? `<span>${this.icon("assign", "xs")}${this.escape(role || assigned_name)}</span>` : ""}
+							${role ? `<span>${this.icon("assign", "xs")}${this.escape(role)}</span>` : ""}
+							${asked_by.name ? `<span class="mf-detail-requester">${this.mention_avatar(asked_by.user, asked_by.name)}${this.escape(__("طلب بواسطة"))} ${this.escape(asked_by.name)}</span>` : ""}
 							${due.date ? `<span>${this.icon("calendar", "xs")}${this.escape(__("الاستحقاق"))} ${this.escape(this.format_date(due.date))}</span>` : ""}
 						</div>
 					</section>
@@ -1480,33 +1518,36 @@ class NamarMyFollowups {
 						})}
 					</section>
 
-					<section class="mf-section mf-result-section">
-						<div class="mf-section-heading">
-							<h3>${this.escape(__("نتيجة الإجراء"))}</h3>
-							${can_add_note ? `<button type="button" class="mf-note-button mf-add-note">
-								${this.icon("comment", "xs")}
-								<span>${this.escape(__("إضافة ملاحظة"))}</span>
-							</button>` : ""}
-						</div>
-						<label class="sr-only" for="mf-followup-result">${this.escape(__("نتيجة الإجراء"))}</label>
-						<textarea id="mf-followup-result" class="mf-result-input" rows="4"
-							placeholder="${this.escape(__("اكتب ما تم أو سبب التأجيل..."))}"></textarea>
-					</section>
+					${can_complete ? `
+						<section class="mf-section mf-result-section">
+							<div class="mf-section-heading">
+								<h3>${this.escape(__("نتيجة الإجراء"))} <small>${this.escape(__("اختيارية"))}</small></h3>
+							</div>
+							<div class="mf-result-chips" role="group" aria-label="${this.escape_attr(__("ردود جاهزة"))}">
+								${this.result_shortcuts().map((text) => `
+									<button type="button" class="mf-result-chip" data-result="${this.escape_attr(text)}" aria-pressed="false">${this.escape(text)}</button>
+								`).join("")}
+							</div>
+							<label class="sr-only" for="mf-followup-result">${this.escape(__("نتيجة الإجراء"))}</label>
+							<textarea id="mf-followup-result" class="mf-result-input" rows="2"
+								placeholder="${this.escape(__("اكتب ما تم، أو اتركها فارغة"))}"></textarea>
+						</section>
+					` : ""}
 				</div>
 
-				<footer class="mf-detail-actions">
+				<footer class="mf-detail-actions is-followup">
 					<button type="button" class="mf-action-btn is-secondary mf-reschedule" ${can_reschedule ? "" : "disabled"}>
 						${this.icon("calendar", "sm")}
 						<span>${this.escape(__("إعادة الجدولة"))}</span>
 					</button>
-					<button type="button" class="mf-action-btn is-secondary mf-complete" ${can_complete ? "" : "disabled"}>
-						${this.icon("tick", "sm")}
-						<span>${this.escape(__("تم"))}</span>
-					</button>
-					<button type="button" class="mf-action-btn is-primary mf-complete-next" ${can_schedule_next ? "" : "disabled"}
+					<button type="button" class="mf-action-btn is-secondary mf-complete-next" ${can_schedule_next ? "" : "disabled"}
 						title="${this.escape_attr(can_schedule_next ? __("إنجاز وجدولة متابعة تالية") : __("تتطلب المتابعة التالية مستندًا مرجعيًا"))}">
 						${this.icon("calendar", "sm")}
 						<span>${this.escape(__("تم وجدول التالية"))}</span>
+					</button>
+					<button type="button" class="mf-action-btn is-primary mf-complete" ${can_complete ? "" : "disabled"}>
+						${this.icon("tick", "sm")}
+						<span>${this.escape(__("تم"))}</span>
 					</button>
 				</footer>
 			</div>
@@ -1525,10 +1566,11 @@ class NamarMyFollowups {
 		const approver = this.first(detail.user_name, this.user_display(detail.user));
 		const summary = this.first(detail.summary, detail.description, detail.message, detail.workflow_state);
 		const timeline = this.first_array(detail.timeline, detail.activities, detail.activity);
-		const last_activity = this.format_age(detail.last_activity);
-		const actions = [...new Set(
-			this.first_array(detail.available_actions).map((entry) => this.first(entry?.action)).filter(Boolean)
-		)];
+		const waiting = this.approval_waiting_label(detail);
+		const actions = this.approval_actions(detail);
+		// A direct worklist takes the workflow action here; the document stays one tap away.
+		const act_here = this.approval_direct && actions.length > 0;
+		const single_action = actions.filter((entry) => !entry.cancels).length === 1;
 
 		this.$detail.html(`
 			<div class="mf-detail-layout is-approval">
@@ -1543,6 +1585,12 @@ class NamarMyFollowups {
 						${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
 						${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
 					</div>
+					${act_here ? `
+						<button type="button" class="mf-link-button mf-open-approval">
+							${this.icon("external-link", "sm")}
+							<span>${this.escape(__("فتح المستند"))}</span>
+						</button>
+					` : ""}
 				</header>
 
 				<div class="mf-detail-scroll">
@@ -1551,8 +1599,8 @@ class NamarMyFollowups {
 						<div class="mf-detail-meta">
 							<span>${this.icon("review", "xs")}${this.escape(__("موافقة مطلوبة"))}</span>
 							${approver ? `<span>${this.icon("assign", "xs")}${this.escape(__("مخصص إلى"))} ${this.escape(approver)}</span>` : ""}
-							${last_activity
-								? `<span>${this.icon("calendar", "xs")}${this.escape(__("آخر تحديث {0}", [last_activity]))}</span>`
+							${waiting
+								? `<span>${this.icon("calendar", "xs")}${this.escape(waiting)}</span>`
 								: detail.creation ? `<span>${this.icon("calendar", "xs")}${this.escape(this.format_datetime(detail.creation))}</span>` : ""}
 						</div>
 						${this.approval_routing_notice(detail)}
@@ -1561,7 +1609,7 @@ class NamarMyFollowups {
 					<section class="mf-section">
 						<h3>${this.escape(__("المطلوب للمراجعة"))}</h3>
 						<div class="mf-required-box">${this.escape(this.plain_text(summary || __("افتح المستند لمراجعة تفاصيل الموافقة.")))}</div>
-						${actions.length ? `<p class="mf-role-line">${this.escape(__("الإجراءات المتاحة لك: {0}", [actions.join("، ")]))}</p>` : ""}
+						${actions.length && !act_here ? `<p class="mf-role-line">${this.escape(__("الإجراءات المتاحة لك: {0}", [actions.map((entry) => entry.action).join("، ")]))}</p>` : ""}
 					</section>
 
 					${timeline.length ? `
@@ -1572,15 +1620,47 @@ class NamarMyFollowups {
 					` : ""}
 				</div>
 
-				<footer class="mf-detail-actions is-approval">
-					<button type="button" class="mf-action-btn is-primary mf-open-approval"
-						${reference_type && reference_name ? "" : `data-action-name="${this.escape_attr(this.state.selected_name)}"`}>
-						${this.icon("review", "sm")}
-						<span>${this.escape(__("فتح للمراجعة"))}</span>
-					</button>
-				</footer>
+				${act_here ? `
+					<footer class="mf-detail-actions is-approval has-actions">
+						${actions.map((entry) => `
+							<button type="button"
+								class="mf-action-btn ${entry.cancels ? "is-danger" : single_action ? "is-primary" : "is-secondary"} mf-approval-action"
+								data-action="${this.escape_attr(entry.action)}"
+								title="${this.escape_attr(this.approval_action_hint(entry))}">
+								<span>${this.escape(__(entry.action))}</span>
+							</button>
+						`).join("")}
+					</footer>
+				` : `
+					<footer class="mf-detail-actions is-approval">
+						<button type="button" class="mf-action-btn is-primary mf-open-approval"
+							${reference_type && reference_name ? "" : `data-action-name="${this.escape_attr(this.state.selected_name)}"`}>
+							${this.icon("review", "sm")}
+							<span>${this.escape(__("فتح للمراجعة"))}</span>
+						</button>
+					</footer>
+				`}
 			</div>
 		`);
+	}
+
+	approval_actions(detail) {
+		// One entry per workflow action open to this employee; what cancels comes last.
+		const seen = new Set();
+		const entries = this.first_array(detail.available_actions)
+			.map((entry) => ({
+				action: String(this.first(entry?.action)),
+				next_state: String(this.first(entry?.next_state)),
+				cancels: Boolean(entry?.cancels),
+			}))
+			.filter((entry) => entry.action && !seen.has(entry.action) && seen.add(entry.action));
+		return [...entries.filter((entry) => !entry.cancels), ...entries.filter((entry) => entry.cancels)];
+	}
+
+	approval_action_hint(entry) {
+		return entry.next_state && entry.next_state !== entry.action
+			? __("{0}: ينقل المستند إلى «{1}»", [__(entry.action), __(entry.next_state)])
+			: __(entry.action);
 	}
 
 	approval_routing_notice(item) {
@@ -1738,22 +1818,18 @@ class NamarMyFollowups {
 		const dialog = new frappe.ui.Dialog({
 			title: __("تحويل الرسالة إلى متابعة"),
 			fields: [
+				this.date_shortcut_field("due_date"),
 				{
 					fieldname: "due_date",
 					fieldtype: "Date",
 					label: __("تاريخ الاستحقاق"),
 					reqd: 1,
-					default: frappe.datetime.add_days(frappe.datetime.now_date(), 1),
 				},
 				{
 					fieldname: "priority",
 					fieldtype: "Select",
 					label: __("الأولوية"),
-					options: [
-						{ label: __("مرتفعة"), value: "High" },
-						{ label: __("متوسطة"), value: "Medium" },
-						{ label: __("منخفضة"), value: "Low" },
-					],
+					options: this.priority_options(),
 					default: "Medium",
 				},
 				{
@@ -1798,6 +1874,7 @@ class NamarMyFollowups {
 		});
 		dialog.show();
 		this.prepare_dialog_rtl(dialog);
+		this.bind_date_shortcuts(dialog, "due_date");
 	}
 
 	async run_mention_action({
@@ -1836,30 +1913,29 @@ class NamarMyFollowups {
 	}
 
 	async complete_followup() {
-		const result = this.get_result();
-		if (!result) return;
+		if (this.state.source !== "followups" || !this.state.selected_name) return;
+		// The result is the employee's to give; "done" never waits for it.
 		await this.run_action({
 			method: "complete_followup",
-			args: { todo_name: this.state.selected_name, result },
+			args: { todo_name: this.state.selected_name, result: this.get_result() },
 			success_message: __("تم إنجاز المتابعة"),
 		});
 	}
 
 	complete_and_schedule_next() {
+		if (this.state.source !== "followups" || !this.state.selected_name) return;
 		const result = this.get_result();
-		if (!result) return;
-
 		const todo_name = this.state.selected_name;
 		const detail = this.state.detail || {};
 		const dialog = new frappe.ui.Dialog({
 			title: __("جدولة المتابعة التالية"),
 			fields: [
+				this.date_shortcut_field("next_date"),
 				{
 					fieldname: "next_date",
 					fieldtype: "Date",
 					label: __("تاريخ المتابعة التالية"),
 					reqd: 1,
-					default: frappe.datetime.add_days(frappe.datetime.now_date(), 1),
 				},
 				{
 					fieldname: "description",
@@ -1871,7 +1947,7 @@ class NamarMyFollowups {
 					fieldname: "priority",
 					fieldtype: "Select",
 					label: __("الأولوية"),
-					options: ["High", "Medium", "Low"],
+					options: this.priority_options(),
 					default: this.first(detail.priority, "Medium"),
 				},
 			],
@@ -1894,20 +1970,22 @@ class NamarMyFollowups {
 			},
 		});
 		dialog.show();
+		this.prepare_dialog_rtl(dialog);
+		this.bind_date_shortcuts(dialog, "next_date");
 	}
 
 	reschedule_followup() {
+		if (this.state.source !== "followups" || !this.state.selected_name) return;
 		const todo_name = this.state.selected_name;
-		const due = this.due_meta(this.state.detail || {});
 		const dialog = new frappe.ui.Dialog({
 			title: __("إعادة جدولة المتابعة"),
 			fields: [
+				this.date_shortcut_field("new_date"),
 				{
 					fieldname: "new_date",
 					fieldtype: "Date",
 					label: __("التاريخ الجديد"),
 					reqd: 1,
-					default: due.date || frappe.datetime.now_date(),
 				},
 			],
 			primary_action_label: __("حفظ الموعد"),
@@ -1924,40 +2002,267 @@ class NamarMyFollowups {
 			},
 		});
 		dialog.show();
+		this.prepare_dialog_rtl(dialog);
+		this.bind_date_shortcuts(dialog, "new_date");
 	}
 
-	add_note() {
-		const todo_name = this.state.selected_name;
-		const dialog = new frappe.ui.Dialog({
-			title: __("إضافة ملاحظة"),
-			fields: [
-				{
-					fieldname: "note",
-					fieldtype: "Small Text",
-					label: __("الملاحظة"),
-					reqd: 1,
-				},
-			],
-			primary_action_label: __("إضافة"),
-			primary_action: async (values) => {
-				dialog.disable_primary_action();
-				try {
-					await this.call("add_followup_note", {
-						todo_name,
-						note: values.note,
-					});
-					dialog.hide();
-					frappe.show_alert({ message: __("تمت إضافة الملاحظة"), indicator: "green" });
-					if (this.state.selected_name === todo_name) {
-						await this.load_detail(todo_name);
-					}
-				} catch (error) {
-					dialog.enable_primary_action();
-					this.show_action_error(error);
-				}
-			},
+	date_shortcuts() {
+		const today = frappe.datetime.now_date();
+		return [
+			{ label: __("اليوم"), date: today },
+			{ label: __("بكرة"), date: frappe.datetime.add_days(today, 1) },
+			{ label: __("بعد 3 أيام"), date: frappe.datetime.add_days(today, 3) },
+			{ label: __("الأسبوع الجاي"), date: frappe.datetime.add_days(today, 7) },
+		];
+	}
+
+	date_shortcut_field(fieldname) {
+		// No date is assumed: one tap chooses it, and the field below shows what was chosen.
+		return {
+			fieldname: `${fieldname}_shortcuts`,
+			fieldtype: "HTML",
+			options: `
+				<div class="mf-date-shortcuts" dir="rtl" role="group" aria-label="${this.escape_attr(__("مواعيد سريعة"))}">
+					${this.date_shortcuts().map((entry) => `
+						<button type="button" class="mf-date-chip" data-date="${this.escape_attr(entry.date)}" aria-pressed="false">${this.escape(entry.label)}</button>
+					`).join("")}
+				</div>
+			`,
+		};
+	}
+
+	bind_date_shortcuts(dialog, fieldname) {
+		const control = dialog.fields_dict?.[fieldname];
+		const $chips = dialog.$wrapper?.find(".mf-date-chip");
+		if (!control || !$chips?.length) return;
+		const sync = () => {
+			const value = String(dialog.get_value(fieldname) || "");
+			$chips.each((_, chip) => {
+				const active = chip.getAttribute("data-date") === value;
+				$(chip).toggleClass("is-active", active).attr("aria-pressed", String(active));
+			});
+		};
+		// A date typed or picked by hand un-marks the shortcut.
+		control.df.onchange = sync;
+		$chips.on("click", (event) => {
+			const date = event.currentTarget.getAttribute("data-date");
+			Promise.resolve(dialog.set_value(fieldname, date)).then(sync);
 		});
-		dialog.show();
+		sync();
+	}
+
+	priority_options() {
+		return [
+			{ label: __("مرتفعة"), value: "High" },
+			{ label: __("متوسطة"), value: "Medium" },
+			{ label: __("منخفضة"), value: "Low" },
+		];
+	}
+
+	result_shortcuts() {
+		return [__("تم التواصل"), __("تم التنفيذ"), __("لا يحتاج إجراء")];
+	}
+
+	use_result_shortcut(text) {
+		const $input = this.$detail.find(".mf-result-input");
+		if (!$input.length || !text || this.state.action_busy) return;
+		const current = String($input.val() || "").trim();
+		// A second tap takes the reply back; typed text is kept and the reply joins it.
+		let next = text;
+		if (current === text) next = "";
+		else if (current && !this.result_shortcuts().includes(current)) {
+			next = current.split("\n").includes(text) ? current : `${current}\n${text}`;
+		}
+		$input.val(next);
+		this.sync_result_shortcuts();
+	}
+
+	sync_result_shortcuts() {
+		const current = String(this.$detail.find(".mf-result-input").val() || "").trim();
+		this.$detail.find(".mf-result-chip").each((_, chip) => {
+			const active = chip.getAttribute("data-result") === current;
+			$(chip).toggleClass("is-active", active).attr("aria-pressed", String(active));
+		});
+	}
+
+	async close_stale_followups() {
+		if (this.state.action_busy || this.state.source !== "followups") return;
+		const total = this.count_for("stale");
+		if (!total) return;
+		const confirmed = await this.confirm_dialog({
+			title: __("إقفال المتابعات القديمة"),
+			message: `
+				<p>${this.escape(__("ستُقفل {0} {1}.", [this.followups_count_label(total), this.stale_age_text()]))}</p>
+				<p>${this.escape(__("المستندات نفسها لا تتغيّر، والإقفال يظهر في سجل كل مستند. لا يمكن التراجع عنه دفعة واحدة."))}</p>
+			`,
+			confirm_label: __("أغلق الكل"),
+		});
+		if (!confirmed || this.state.action_busy || this.state.source !== "followups") return;
+
+		this.set_action_busy(true);
+		let closed = 0;
+		let remaining = total;
+		let failed = false;
+		try {
+			// The server closes one batch per call: repeat until nothing is left,
+			// and stop when a call closes nothing.
+			for (let round = 0; round < 200 && remaining > 0; round += 1) {
+				this.show_stale_progress(closed, total);
+				const response = await this.call("close_stale_followups", {});
+				const batch = Math.max(0, Math.trunc(this.number(response?.closed)));
+				closed += batch;
+				remaining = Math.max(0, Math.trunc(this.number(response?.remaining)));
+				if (!batch) break;
+			}
+		} catch (error) {
+			failed = true;
+			this.log_error("close_stale_followups", error);
+		}
+
+		try {
+			if (closed) {
+				frappe.show_alert({
+					message: __("أُقفلت {0}", [this.followups_count_label(closed)]),
+					indicator: "green",
+				});
+			}
+			if (failed || remaining > 0) {
+				frappe.msgprint({
+					title: __("لم يكتمل الإقفال"),
+					message: __("أُقفلت {0} وبقيت متابعات قديمة لم تُقفل. يمكنك إعادة المحاولة.", [
+						this.followups_count_label(closed),
+					]),
+					indicator: "orange",
+				});
+			}
+			if (this.state.source !== "followups") return;
+			if (!failed && remaining === 0 && this.state.bucket === "stale") {
+				this.state.bucket = "all";
+				this.sync_url_state("followups");
+			}
+			this.state.selected_name = null;
+			this.selected_by_source.followups = null;
+			this.show_mobile_queue();
+			this.render_filters();
+			await this.load_list();
+		} finally {
+			this.set_action_busy(false);
+		}
+	}
+
+	show_stale_progress(closed, total) {
+		this.$list.find(".mf-stale-banner-text").text(__("جارٍ الإقفال… {0} من {1}", [closed, total]));
+	}
+
+	confirm_dialog({ title, message, confirm_label, danger = false }) {
+		// ``message`` is markup built by the caller from escaped text.
+		return new Promise((resolve) => {
+			let confirmed = false;
+			const dialog = new frappe.ui.Dialog({
+				title,
+				fields: [{
+					fieldname: "message",
+					fieldtype: "HTML",
+					options: `<div class="mf-confirm-message" dir="rtl">${message}</div>`,
+				}],
+				// The framework sets button labels as markup.
+				primary_action_label: this.escape(confirm_label),
+				primary_action: () => {
+					confirmed = true;
+					dialog.hide();
+				},
+				secondary_action_label: __("تراجع"),
+				secondary_action: () => dialog.hide(),
+			});
+			dialog.onhide = () => resolve(confirmed);
+			dialog.show();
+			this.prepare_dialog_rtl(dialog);
+			if (danger) dialog.get_primary_btn?.()?.removeClass("btn-primary").addClass("btn-danger");
+		});
+	}
+
+	next_item_key(key) {
+		const keys = this.state.items.map((item) => this.item_key(item));
+		const index = keys.indexOf(String(key));
+		if (index < 0) return null;
+		return keys[index + 1] ?? keys[index - 1] ?? null;
+	}
+
+	async apply_approval_action(action) {
+		if (this.state.action_busy || this.state.source !== "approvals" || !this.approval_direct) return false;
+		const key = this.state.selected_name;
+		const detail = this.state.detail || {};
+		const entry = this.approval_actions(detail).find((candidate) => candidate.action === String(action));
+		const stage = String(this.first(detail.workflow_state));
+		if (!key || !entry || !stage) return false;
+
+		const reference_name = this.reference_name(detail);
+		const reference_title = this.first(detail.reference_title);
+		const confirmed = await this.confirm_dialog({
+			title: __("تأكيد الإجراء"),
+			message: `
+				<p>${this.escape(__("الإجراء «{0}» على المستند:", [__(entry.action)]))}</p>
+				<p class="mf-confirm-reference">
+					<strong>${this.escape(reference_name)}</strong>${reference_title && reference_title !== reference_name
+						? ` <span>· ${this.escape(reference_title)}</span>` : ""}
+				</p>
+				<p>
+					${this.escape(__("المرحلة الحالية: «{0}»", [__(stage)]))}
+					${entry.next_state ? `<br>${this.escape(__("ينتقل إلى: «{0}»", [__(entry.next_state)]))}` : ""}
+				</p>
+				${entry.cancels ? `<p class="mf-confirm-warning">${this.escape(__("تنبيه: هذا الإجراء يلغي المستند."))}</p>` : ""}
+			`,
+			confirm_label: __(entry.action),
+			danger: entry.cancels,
+		});
+		// The list may have been refreshed while the question was open.
+		if (
+			!confirmed
+			|| this.state.action_busy
+			|| this.state.source !== "approvals"
+			|| key !== this.state.selected_name
+			|| this.state.detail !== detail
+		) return false;
+
+		const next_key = this.next_item_key(key);
+		this.set_action_busy(true);
+		try {
+			const response = await this.call("apply_approval_action", {
+				action_name: key,
+				action: entry.action,
+				expected_state: stage,
+			});
+			const new_stage = this.first(response?.workflow_state, entry.next_state);
+			frappe.show_alert({
+				message: new_stage
+					? __("{0}: صار في مرحلة «{1}»", [reference_name, __(new_stage)])
+					: __("تم تنفيذ «{0}»", [__(entry.action)]),
+				indicator: "green",
+			});
+			// The document has left this stage: go on to the next one waiting.
+			this.state.detail = null;
+			this.state.selected_name = next_key;
+			this.selected_by_source.approvals = next_key;
+			this.show_mobile_queue();
+			this.render_detail_loading();
+			await this.load_list({ preserve_selection: true });
+			return true;
+		} catch (error) {
+			if (this.server_explained(error)) this.log_error("apply_approval_action", error);
+			else this.show_action_error(error);
+			// Show the document as it stands now; it may have moved on.
+			this.state.detail = null;
+			await this.load_list({ preserve_selection: true });
+			return false;
+		} finally {
+			this.set_action_busy(false);
+		}
+	}
+
+	server_explained(error) {
+		// The framework has already shown what the server said.
+		const payload = error?.responseJSON || {};
+		return Boolean(payload._server_messages || payload._error_message);
 	}
 
 	async run_action({ method, args, success_message, preserve_selection = false }) {
@@ -2002,14 +2307,7 @@ class NamarMyFollowups {
 	}
 
 	get_result() {
-		const $input = this.$detail.find(".mf-result-input");
-		const value = ($input.val() || "").trim();
-		if (!value) {
-			frappe.show_alert({ message: __("اكتب نتيجة الإجراء أولًا"), indicator: "orange" });
-			$input.trigger("focus");
-			return null;
-		}
-		return value;
+		return String(this.$detail.find(".mf-result-input").val() || "").trim();
 	}
 
 	open_reference(detail = this.state.detail || {}) {
@@ -2091,7 +2389,8 @@ class NamarMyFollowups {
 		const total = total_value === undefined || total_value === null ? null : this.number(total_value);
 		const has_more = Boolean(payload.has_more ?? (total !== null && items.length < total));
 		const next_start = payload.next_start ?? (has_more ? this.state.limit_start + items.length : null);
-		return { items, counts, total, has_more, next_start };
+		const stale_after_days = Math.max(0, Math.trunc(this.number(payload.stale_after_days)));
+		return { items, counts, total, has_more, next_start, stale_after_days };
 	}
 
 	normalize_detail_response(response) {
@@ -2304,13 +2603,8 @@ class NamarMyFollowups {
 			const requested_source = params.get("source");
 			if (["mentions", "followups", "approvals"].includes(requested_source)) source = requested_source;
 			const requested_bucket = params.get("bucket");
-			const allowed_buckets = source === "mentions"
-				? ["open", "unread", "converted", "closed"]
-				: source === "followups"
-					? ["all", "overdue", "today", "upcoming"]
-					: ["all"];
 			const default_bucket = source === "mentions" ? "open" : "all";
-			bucket = allowed_buckets.includes(requested_bucket)
+			bucket = this.allowed_buckets(source).includes(requested_bucket)
 				? requested_bucket
 				: default_bucket;
 			thread = source === "mentions" ? String(params.get("thread") || "").trim() : "";
@@ -2373,13 +2667,6 @@ class NamarMyFollowups {
 				}
 			});
 			this.render_filters();
-		}
-
-		if (String(this.state.selected_name) === String(name)) {
-			this.$root.find(".mf-read-pill")
-				.removeClass("is-unread")
-				.addClass("is-read")
-				.text(__("مقروءة"));
 		}
 	}
 
