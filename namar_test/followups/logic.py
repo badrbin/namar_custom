@@ -28,11 +28,13 @@ MAX_RESULT_LENGTH = 4_000
 MAX_NOTE_LENGTH = 4_000
 MAX_REFERENCE_LENGTH = 140
 
-HTML_TAG_PATTERN = re.compile(r"<[^>]*>")
-# A tag whose attribute values may themselves contain ">": the framework stores a
-# mention with a link in ``data-value``, and the simple pattern above would stop
-# inside it and leave the rest of the attributes as text.
-HTML_QUOTED_TAG_PATTERN = re.compile(r"<(?:[^<>\"']|\"[^\"]*\"|'[^']*')*>")
+# A tag ends at the first ">" outside a quoted attribute value: saved mention
+# spans can hold an unescaped ">" inside data-value, and ending the tag there
+# left the rest of its attributes in the text. A tag whose quotes do not pair
+# up still ends at its first ">". No tag holds a bare "<": a stray one in
+# ordinary text keeps the text after it, and a long run of them is scanned
+# once instead of once per "<".
+HTML_TAG_PATTERN = re.compile(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^<>]*>""")
 HTML_LINE_BREAK_PATTERN = re.compile(
     r"<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|pre|tr)\s*>", re.IGNORECASE
 )
@@ -232,14 +234,9 @@ def normalize_search_scope(value: Any, allowed: tuple[str, ...]) -> str:
     return scope
 
 
-def _strip_tags(text: str, replacement: str) -> str:
-    # Well-formed tags first, whatever their attributes hold; then what is left.
-    return HTML_TAG_PATTERN.sub(replacement, HTML_QUOTED_TAG_PATTERN.sub(replacement, text))
-
-
 def plain_text(value: Any, max_length: int | None = None) -> str:
     text = "" if value is None else str(value)
-    text = _strip_tags(text, " ")
+    text = HTML_TAG_PATTERN.sub(" ", text)
     text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:max_length] if max_length is not None else text
@@ -252,7 +249,7 @@ def plain_multiline(value: Any, max_length: int | None = None) -> str:
     text = HTML_LINE_BREAK_PATTERN.sub("\n", text)
     text = HTML_CELL_PATTERN.sub(" ", text)
     # Inline markup closes up, so a mention reads "@Name" as it was written.
-    text = html.unescape(_strip_tags(text, ""))
+    text = html.unescape(HTML_TAG_PATTERN.sub("", text))
     text = INVISIBLE_PATTERN.sub("", text).replace("\xa0", " ")
     lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in text.split("\n")]
     text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
