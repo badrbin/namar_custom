@@ -28,6 +28,7 @@ CONFIG_KEY = "followup_approval_direct_check_enabled"
 MAX_USERS = 12
 MAX_PER_STAGE = 20
 MAX_WORKLIST = 5000
+OUTDATED_ACTION_REASONS = frozenset({"stale_workflow_action", "action_closed"})
 
 
 class _ReferencePolicy(ApprovalIndexPolicyEvaluator):
@@ -120,10 +121,16 @@ def compare(users: list[str], per_stage: int = 5, evaluator=None) -> dict[str, A
     # The reference is evaluated once per sampled action, for all recipients.
     recipients: dict[tuple[str, str], set[str]] = {}
     reasons: dict[tuple[str, str], str] = {}
+    outdated = 0
     actions = _sample_actions(per_stage)
     for name, row in actions.items():
         key = (row.get("reference_doctype"), row.get("reference_name"))
         result = evaluator.evaluate_action(name)
+        if result.get("reason") in OUTDATED_ACTION_REASONS:
+            # A leftover action of an earlier stage says nothing about where the
+            # document is waiting now.
+            outdated += 1
+            continue
         ready = result.get("state") == "ready"
         recipients.setdefault(key, set())
         if ready:
@@ -149,6 +156,7 @@ def compare(users: list[str], per_stage: int = 5, evaluator=None) -> dict[str, A
         })
     return {
         "sampled_actions": len(actions),
+        "outdated_actions_skipped": outdated,
         "sampled_documents": len(recipients),
         "users": report,
     }
