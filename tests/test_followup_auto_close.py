@@ -48,6 +48,7 @@ class Site:
             for index, state in enumerate(FINISHED)
         ] + [Row(name="STATE-OPEN", parent="طلب مواد", parenttype="Workflow", state="جاري التصنيع")]
         self.closed: list[tuple] = []
+        self.closed_quietly: list[tuple] = []
         self.logged: list[str] = []
         self.loaded_comments: list[tuple] = []
         self.defaults: dict[str, str] = {}
@@ -79,11 +80,14 @@ class Site:
             has_field=lambda field: doctype == "Material Request" and field in (
                 "workflow_state", "custom_workflow_state_entered_at"
             ),
+            get_field=lambda field: field if (doctype, field) == ("Expense Claim", "assigned_to") else None,
         )
         frappe.get_cached_doc = lambda doctype, name: Row(
             workflow_state_field="workflow_state", states=self.state_rows
         )
-        frappe.get_doc = lambda doctype, name: self.document(doctype, name)
+        frappe.get_doc = lambda doctype, name: (
+            self.todo_document(name) if doctype == "ToDo" else self.document(doctype, name)
+        )
         frappe.get_all = self.get_all
 
         self.workflow = ModuleType("frappe.model.workflow")
@@ -117,6 +121,21 @@ class Site:
              reference_type="Material Request"):
         self.todos.append(Row(name=name, allocated_to=user, creation=datetime.fromisoformat(created),
                               status=status, reference_type=reference_type, reference_name=reference_name))
+
+    def todo_document(self, name):
+        """A ToDo as the quiet closure saves it: no assignment function, no notification."""
+
+        row = next(todo for todo in self.todos if todo.name == name)
+        site = self
+
+        class Todo(SimpleNamespace):
+            def save(self, ignore_permissions=False):
+                if site.fail_on == name:
+                    raise RuntimeError("cannot save")
+                row["status"] = self.status
+                site.closed_quietly.append((name, self.status, ignore_permissions))
+
+        return Todo(name=name, status=row.status)
 
     def set_status(self, doctype, name, **kwargs):
         if self.fail_on == kwargs["todo"]:
@@ -297,7 +316,16 @@ class AutoCloseTestCase(unittest.TestCase):
 
         report = self.module.close_backlog(dry_run=False)
 
-        self.assertEqual(sorted(entry[2]["todo"] for entry in self.site.closed), ["BEFORE", "BEFORE-ENTRY", "CANCELLED"])
+        # Closed without the assignment function: nobody is told that an assignment
+        # was "removed" on the day the backlog is cleared.
+        self.assertEqual(self.site.closed, [])
+        self.assertEqual(
+            sorted(self.site.closed_quietly),
+            [("BEFORE", "Closed", True), ("BEFORE-ENTRY", "Closed", True), ("CANCELLED", "Closed", True)],
+        )
+        # The document's own "assigned to" field is cleared as the framework does.
+        self.assertIn(("Expense Claim", "EXP-1", "assigned_to", None), self.site.set_values)
+        self.assertNotIn(("Material Request", "MREQ-1", "assigned_to", None), self.site.set_values)
         self.assertEqual(report["closed"], 3)
         self.assertEqual(
             self.site.documents[("Expense Claim", "EXP-1")].comments, [("Info", self.module.CANCELLED_NOTE)]
@@ -315,7 +343,7 @@ class AutoCloseTestCase(unittest.TestCase):
         report = self.module.close_backlog(dry_run=False)
 
         self.assertEqual(report["errors"], 1)
-        self.assertEqual(sorted(entry[2]["todo"] for entry in self.site.closed), ["BEFORE-ENTRY", "CANCELLED"])
+        self.assertEqual(sorted(entry[0] for entry in self.site.closed_quietly), ["BEFORE-ENTRY", "CANCELLED"])
 
     def test_preview_returns_the_current_count_and_the_stored_run(self):
         self.backlog_site()
@@ -360,6 +388,27 @@ class AutoCloseTestCase(unittest.TestCase):
 
         self.site.frappe.get_all = lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("database"))
         load(self.site, PATCH_ROOT / "close_followups_of_finished_documents.py", package).execute()
+        self.assertEqual(len(self.site.logged), 1)
+
+    def test_configuration_patch_adds_the_setting_and_never_stops_a_site_update(self):
+        for row in self.site.state_rows[:3]:
+            row["custom_followups_close_on_entry"] = 0
+        package = {"namar_test.followups.auto_close": self.module}
+
+        load(self.site, PATCH_ROOT / "configure_followup_auto_close.py", package).execute()
+
+        self.assertEqual(self.site.created_fields[0][0]["fieldname"], "custom_followups_close_on_entry")
+        self.assertEqual(len(self.site.set_values), 3)
+        self.assertEqual(self.site.logged, [])
+
+        def refuse(definitions):
+            raise RuntimeError("a field of that name already exists")
+
+        self.site.settings._create_missing_custom_fields = refuse
+        failing = load(self.site)
+        load(
+            self.site, PATCH_ROOT / "configure_followup_auto_close.py", {"namar_test.followups.auto_close": failing}
+        ).execute()
         self.assertEqual(len(self.site.logged), 1)
 
     def test_hooks_register_both_handlers_for_every_doctype(self):

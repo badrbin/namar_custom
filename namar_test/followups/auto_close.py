@@ -10,6 +10,8 @@ deliberate and stays.
 
 Closing uses the framework's own assignment function, so the document timeline, the
 ``_assign`` field and the linked inbox conversations follow as for a manual closure.
+The one-time closure of the backlog does the same without the "assignment removed"
+notification: nobody removed anything on the day it runs.
 """
 
 from __future__ import annotations
@@ -100,7 +102,19 @@ def _log(context: str, doctype: Any, name: Any) -> None:
         pass
 
 
-def close_document_followups(doctype: str, name: str, note: str, *, document=None, only=None) -> int:
+def _close_quietly(doctype: str, name: str, todo_name: str) -> None:
+    """What ``assign_to.set_status`` does, without notifying the assignee."""
+
+    todo = frappe.get_doc("ToDo", todo_name)
+    todo.status = "Closed"
+    todo.save(ignore_permissions=True)
+    if frappe.get_meta(doctype).get_field("assigned_to"):
+        frappe.db.set_value(doctype, name, "assigned_to", None)
+
+
+def close_document_followups(
+    doctype: str, name: str, note: str, *, document=None, only=None, notify: bool = True
+) -> int:
     """Close the open follow-ups of one document; ``only`` limits them to given ToDo names."""
 
     from frappe.desk.form import assign_to
@@ -120,6 +134,9 @@ def close_document_followups(doctype: str, name: str, note: str, *, document=Non
     frappe.db.savepoint(savepoint)
     try:
         for row in rows:
+            if not notify:
+                _close_quietly(doctype, name, row.name)
+                continue
             assign_to.set_status(
                 doctype,
                 name,
@@ -272,7 +289,11 @@ def close_backlog(dry_run: bool = True) -> dict[str, Any]:
                             states and document.get(state_field) in states
                         ) else COMPLETED_NOTE
                         close_document_followups(
-                            doctype, document.name, note, only={todo.name for todo in before}
+                            doctype,
+                            document.name,
+                            note,
+                            only={todo.name for todo in before},
+                            notify=False,
                         )
                     report["closed"] += len(before)
                     for todo in before:
