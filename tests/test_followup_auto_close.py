@@ -271,6 +271,17 @@ class AutoCloseTestCase(unittest.TestCase):
         self.assertEqual(self.site.closed[0][:2], ("Expense Claim", "EXP-1"))
         self.assertEqual(document.comments, [("Info", self.module.CANCELLED_NOTE)])
 
+    def test_a_cancellation_that_reaches_the_change_handler_first_is_still_called_one(self):
+        # ERPNext writes the status in before_cancel, which fires on_change before on_cancel.
+        self.site.todo("TODO-1", "MREQ-1", "2026-11-01 10:00:00")
+        document = self.finished_request(state="Cancelled", before_state="المصنع", docstatus=2)
+
+        self.module.close_on_completion(document)
+        self.module.close_on_cancel(document)
+
+        self.assertEqual(len(self.site.closed), 1)
+        self.assertEqual(document.comments, [("Info", self.module.CANCELLED_NOTE)])
+
     def backlog_site(self):
         site = self.site
         # MREQ-1: finished on 20 Nov, re-rated on 25 Nov. One follow-up before, one after.
@@ -356,6 +367,10 @@ class AutoCloseTestCase(unittest.TestCase):
 
         self.assertEqual([entry[0] for entry in site.closed_quietly], ["WHILE-IN-FACTORY"])
         self.assertEqual(report["kept_created_after"], 1)
+        # Its stage is a finished one, yet the note says what happened: it was cancelled.
+        self.assertEqual(
+            site.documents[("Material Request", "MREQ-9")].comments, [("Info", self.module.CANCELLED_NOTE)]
+        )
 
         # Without the translation the entry is not recognised and the stage entry
         # time stands in: nothing is closed that should stay.

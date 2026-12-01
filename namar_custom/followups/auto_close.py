@@ -167,7 +167,12 @@ def close_on_completion(doc, method: str | None = None) -> None:
         # has only now been finished; a follow-up made afterwards must stay.
         if previous is None or previous.get(state_field) in states:
             return
-        close_document_followups(doc.doctype, doc.name, COMPLETED_NOTE, document=doc)
+        # A controller may write a field while it cancels (ERPNext sets the status
+        # in before_cancel), which reaches this handler before ``on_cancel``.
+        cancelling = int(doc.get("docstatus") or 0) == 2
+        close_document_followups(
+            doc.doctype, doc.name, CANCELLED_NOTE if cancelling else COMPLETED_NOTE, document=doc
+        )
     except Exception:
         _log("completion", doc.doctype, doc.name)
 
@@ -315,9 +320,8 @@ def close_backlog(dry_run: bool = True) -> dict[str, Any]:
                     if not before:
                         continue
                     if not dry_run:
-                        note = CANCELLED_NOTE if int(document.get("docstatus") or 0) == 2 and not (
-                            states and document.get(state_field) in states
-                        ) else COMPLETED_NOTE
+                        # A cancelled document says so, whatever its stage is called.
+                        note = CANCELLED_NOTE if int(document.get("docstatus") or 0) == 2 else COMPLETED_NOTE
                         close_document_followups(
                             doctype,
                             document.name,
