@@ -180,6 +180,107 @@ class DirectDetailTests(unittest.TestCase):
                 runtime.service.get_approval_detail("  ")
 
 
+class ApplyActionTests(unittest.TestCase):
+    KEY = "Material Request::MREQ-0"
+    STATE = "اعتماد التصنيع"
+
+    def runtime(self):
+        runtime = DirectServiceRuntime()
+        runtime.direct.split_key = lambda key: tuple(str(key).split("::", 1)) if "::" in str(key) else None
+        runtime.applied = []
+        runtime.locks = []
+        runtime.frappe.model.workflow.apply_workflow = lambda doc, action: runtime.applied.append((doc, action))
+        runtime.frappe.db.get_value = lambda doctype, name, field=None, **kw: "جاري التصنيع"
+        runtime.frappe.message_log = []
+        runtime.frappe.flags = FakeFrappeDict()
+        return runtime
+
+    @contextmanager
+    def ready(self, runtime, *, exists=True):
+        def reference_exists(frappe, doctype, name, *, for_update=False):
+            runtime.locks.append((doctype, name, for_update))
+            return exists
+
+        with (
+            runtime.installed(),
+            patch.object(runtime.service, "reference_exists", side_effect=reference_exists),
+            patch.object(runtime.service, "get_workflow_name", return_value="طلب مواد"),
+            patch.object(runtime.service, "get_workflow_state_field", return_value="workflow_state"),
+        ):
+            yield
+
+    def test_action_goes_through_the_native_workflow_after_locking_the_document(self):
+        runtime = self.runtime()
+        with self.ready(runtime):
+            result = runtime.service.apply_approval_action(self.KEY, "اعتماد", self.STATE)
+
+        self.assertEqual(runtime.locks, [("Material Request", "MREQ-0", True)])
+        runtime.direct.read_detail.assert_called_once_with(USER, self.KEY)
+        self.assertEqual(runtime.applied, [(runtime.document, "اعتماد")])
+        self.assertEqual(
+            result,
+            {
+                "reference_doctype": "Material Request", "reference_name": "MREQ-0", "action": "اعتماد",
+                "previous_state": self.STATE, "workflow_state": "جاري التصنيع",
+            },
+        )
+
+    def test_document_that_moved_on_is_never_advanced_twice(self):
+        runtime = self.runtime()
+        with self.ready(runtime), self.assertRaises(runtime.frappe.ValidationError) as raised:
+            runtime.service.apply_approval_action(self.KEY, "اعتماد", "مراجعة العقد")
+        self.assertIn("تغيّرت مرحلة المستند", str(raised.exception))
+        self.assertEqual(runtime.applied, [])
+
+    def test_only_an_action_open_to_the_employee_is_applied(self):
+        runtime = self.runtime()
+        with self.ready(runtime), self.assertRaises(runtime.frappe.PermissionError):
+            runtime.service.apply_approval_action(self.KEY, "إلغاء", self.STATE)
+        self.assertEqual(runtime.applied, [])
+
+    def test_document_not_waiting_for_the_employee_is_one_clear_refusal(self):
+        for error in ("PermissionError", "DoesNotExistError"):
+            runtime = self.runtime()
+            runtime.direct.read_detail.side_effect = getattr(runtime.frappe, error)
+            with self.ready(runtime), self.assertRaises(runtime.frappe.PermissionError) as raised:
+                runtime.service.apply_approval_action(self.KEY, "اعتماد", self.STATE)
+            self.assertIn("غير متاحة", str(raised.exception))
+            self.assertEqual(runtime.applied, [])
+
+        runtime = self.runtime()
+        with self.ready(runtime, exists=False), self.assertRaises(runtime.frappe.PermissionError):
+            runtime.service.apply_approval_action(self.KEY, "اعتماد", self.STATE)
+        runtime.direct.read_detail.assert_not_called()
+
+    def test_incomplete_request_and_bad_key_are_rejected_before_any_read(self):
+        runtime = self.runtime()
+        with self.ready(runtime):
+            for arguments in ((self.KEY, " ", self.STATE), (self.KEY, "اعتماد", ""), ("", "اعتماد", self.STATE)):
+                with self.assertRaises(runtime.frappe.ValidationError):
+                    runtime.service.apply_approval_action(*arguments)
+            with self.assertRaises(runtime.frappe.PermissionError):
+                runtime.service.apply_approval_action("MREQ-0", "اعتماد", self.STATE)
+        self.assertEqual((runtime.locks, runtime.applied), ([], []))
+
+    def test_action_is_available_only_with_the_direct_worklist(self):
+        runtime = self.runtime()
+        runtime.frappe.conf.followup_approval_direct_enabled = 0
+        with self.ready(runtime), self.assertRaises(runtime.frappe.ValidationError):
+            runtime.service.apply_approval_action(self.KEY, "اعتماد", self.STATE)
+        self.assertEqual(runtime.applied, [])
+
+    def test_failure_of_the_native_workflow_reaches_the_employee(self):
+        runtime = self.runtime()
+
+        def refuse(doc, action):
+            raise runtime.frappe.ValidationError("يوجد عجز في رصيد المفوتر")
+
+        runtime.frappe.model.workflow.apply_workflow = refuse
+        with self.ready(runtime), self.assertRaises(runtime.frappe.ValidationError) as raised:
+            runtime.service.apply_approval_action(self.KEY, "اعتماد", self.STATE)
+        self.assertIn("عجز", str(raised.exception))
+
+
 class DirectModeIsOptInTests(unittest.TestCase):
     def test_without_the_setting_the_direct_engine_is_never_imported(self):
         runtime = DirectServiceRuntime()

@@ -78,6 +78,7 @@ class Runtime:
         )
         self.user_fields = ["custom_supervisor"]
         self.title_field = "customer_name"
+        self.has_stage_entry_field = True
         self.docs = [
             doc("MR-01", "Draft", SUP, "2026-11-01 10:00:00"),
             doc("MR-02", "Draft", SUP2, "2026-11-02 10:00:00"),
@@ -118,7 +119,9 @@ class Runtime:
         fake.get_meta = lambda doctype: SimpleNamespace(
             fields=[SimpleNamespace(fieldname=name, fieldtype="Link", options="User") for name in self.user_fields],
             get_title_field=lambda: self.title_field,
-            has_field=lambda name: name in ("customer_name", "custom_supervisor", "grand_total"),
+            has_field=lambda name: name in ("customer_name", "custom_supervisor", "grand_total") or (
+                name == "custom_workflow_state_entered_at" and self.has_stage_entry_field
+            ),
         )
         fake.has_permission = self.has_permission
         fake.get_list = self.get_list
@@ -176,7 +179,8 @@ class Runtime:
 
     def get_list(self, doctype, *, fields, filters, or_filters=None, order_by=None, limit_start=0, limit_page_length=None, user=None):
         assert doctype == DOCTYPE
-        self.list_calls.append(dict(fields=fields, filters=filters, or_filters=or_filters, user=user, limit=limit_page_length))
+        self.list_calls.append(dict(fields=fields, filters=filters, or_filters=or_filters, user=user,
+                                    limit=limit_page_length, order_by=order_by))
         if user in self.no_doctype_access:
             raise self.frappe.PermissionError(doctype)
         rows = [
@@ -187,7 +191,11 @@ class Runtime:
         ]
         if fields == ["count(name) as count"]:
             return [Row(count=len(rows))]
-        rows.sort(key=lambda row: row["modified"], reverse=(order_by or "").endswith("desc"))
+        by_stage_entry = "custom_workflow_state_entered_at" in (order_by or "")
+        rows.sort(
+            key=lambda row: (by_stage_entry and row.get("custom_workflow_state_entered_at")) or row["modified"],
+            reverse=(order_by or "").endswith("desc"),
+        )
         return [Row({field: row.get(field) for field in fields}) for row in rows[limit_start : limit_start + (limit_page_length or 20)]]
 
     def get_doc(self, doctype, name):
@@ -316,7 +324,7 @@ class PagingAndSearchTests(unittest.TestCase):
     def test_recent_first_pages_are_stable_and_do_not_overlap(self):
         pages, start = [], 0
         while start is not None:
-            page = self.site.call("read_page", SUP, page_length=3, start=start)
+            page = self.site.call("read_page", SUP, page_length=3, start=start, order="recent")
             pages.append(page)
             start = page["next_start"]
         names = [[item["reference_name"] for item in page["items"]] for page in pages]
@@ -325,10 +333,48 @@ class PagingAndSearchTests(unittest.TestCase):
         self.assertEqual(names, [["MR-14", "MR-13"], ["MR-09", "MR-04", "MR-03"], ["MR-01"]])
         self.assertEqual([page["has_more"] for page in pages], [True, True, False])
         self.assertEqual([page["next_start"] for page in pages], [3, 6, None])
-        self.assertEqual(sum(names, []), self.site.names(SUP, page_length=50))
+        self.assertEqual(sum(names, []), self.site.names(SUP, page_length=50, order="recent"))
 
     def test_oldest_first_is_available_for_the_same_worklist(self):
         self.assertEqual(self.site.names(SUP, order="oldest")[:3], ["MR-01", "MR-03", "MR-04"])
+
+    def test_worklist_starts_with_the_document_longest_in_its_stage(self):
+        # MR-13 was changed last but entered its stage first; MR-04 never recorded
+        # an entry time, so its last change stands in.
+        entered = {"MR-13": "2026-10-01 08:00:00", "MR-09": "2026-10-20 08:00:00",
+                   "MR-01": "2026-11-20 08:00:00", "MR-03": "2026-11-02 08:00:00"}
+        for row in self.site.docs:
+            row["custom_workflow_state_entered_at"] = entered.get(row["name"])
+
+        self.assertEqual(self.site.names(SUP), ["MR-13", "MR-09", "MR-03", "MR-04", "MR-14", "MR-01"])
+        self.assertEqual(self.site.names(SUP, order="unknown"), self.site.names(SUP))
+        orders = {call["order_by"] for call in self.site.list_calls if call["fields"] != ["count(name) as count"]}
+        self.assertEqual(orders, {"ifnull(custom_workflow_state_entered_at, modified) asc"})
+
+    def test_waiting_pages_do_not_overlap(self):
+        for index, row in enumerate(reversed(self.site.docs)):
+            row["custom_workflow_state_entered_at"] = f"2026-10-{index + 1:02d} 08:00:00"
+        first = self.site.call("read_page", SUP, page_length=2)
+        second = self.site.call("read_page", SUP, page_length=2, start=first["next_start"])
+        names = [item["reference_name"] for page in (first, second) for item in page["items"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(names, self.site.names(SUP, page_length=50)[: len(names)])
+
+    def test_item_says_since_when_the_document_waits(self):
+        self.site.docs[4]["custom_workflow_state_entered_at"] = "2026-10-30 09:00:00"
+        item = self.site.call("read_page", PROD)["items"][0]
+        self.assertEqual(item["waiting_since"], "2026-10-30 09:00:00")
+        self.assertEqual(item["last_activity"], "2026-11-05 10:00:00")
+        detail = self.site.call("read_detail", PROD, f"{DOCTYPE}::MR-05")
+        self.assertEqual(detail["item"]["waiting_since"], "2026-10-30 09:00:00")
+
+    def test_doctype_without_a_stage_entry_time_orders_by_last_change(self):
+        self.site.has_stage_entry_field = False
+        self.assertEqual(self.site.names(SUP)[:3], ["MR-01", "MR-03", "MR-04"])
+        calls = [call for call in self.site.list_calls if call["fields"] != ["count(name) as count"]]
+        self.assertEqual({call["order_by"] for call in calls}, {"modified asc"})
+        self.assertTrue(all("custom_workflow_state_entered_at" not in call["fields"] for call in calls))
+        self.assertIsNone(self.site.call("read_page", PROD)["items"][0]["waiting_since"])
 
     def test_page_carries_the_total_from_the_same_stage_plan(self):
         page = self.site.call("read_page", SUP, page_length=2)
@@ -337,14 +383,14 @@ class PagingAndSearchTests(unittest.TestCase):
 
     def test_search_by_document_state_and_customer(self):
         self.assertEqual(self.site.names(SUP, search="MR-04", search_field="document"), ["MR-04"])
-        self.assertEqual(self.site.names(SUP, search="review", search_field="state"), ["MR-04", "MR-03"])
+        self.assertEqual(self.site.names(SUP, search="review", search_field="state"), ["MR-03", "MR-04"])
         self.assertEqual(self.site.names(SUP, search="النور"), ["MR-04"])
         self.assertEqual(self.site.names(SUP, search="النور", search_field="document"), [])
 
     def test_search_in_all_fields_unions_matches_without_duplicates(self):
         self.site.docs[3]["customer_name"] = "Review trading"
         names = self.site.names(SUP, search="review")
-        self.assertEqual(names, ["MR-04", "MR-03"])
+        self.assertEqual(names, ["MR-03", "MR-04"])
 
     def test_search_by_doctype_keeps_or_drops_the_whole_worklist(self):
         everything = self.site.names(SUP)

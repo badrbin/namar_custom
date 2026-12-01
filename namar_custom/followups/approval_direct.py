@@ -38,7 +38,13 @@ MODE = "direct"
 KEY_SEPARATOR = "::"
 MAX_PAGE_LENGTH = 100
 MAX_START = 5000
-ORDERS = {"recent": "modified desc", "oldest": "modified asc"}
+# "waiting" is the worklist order: the document that entered its stage first comes
+# first. The two others order by the last change of the document.
+ORDERS = ("waiting", "recent", "oldest")
+DEFAULT_ORDER = "waiting"
+# Set by the site whenever a document enters a workflow stage; where a DocType
+# does not have it, the last change stands in.
+STAGE_ENTRY_FIELD = "custom_workflow_state_entered_at"
 SEARCH_FIELDS = ("all", "document", "doctype", "state")
 
 
@@ -166,6 +172,7 @@ def _plan(user: str) -> dict[str, Any]:
                 "workflow": workflow,
                 "state_field": state_field,
                 "title_field": title_field,
+                "entry_field": STAGE_ENTRY_FIELD if meta.has_field(STAGE_ENTRY_FIELD) else "",
                 "states": tuple(sorted(states)),
                 "fields": fields,
                 "block_self": block_self,
@@ -231,11 +238,30 @@ def _count(group: dict[str, Any], user: str) -> int:
     return int((rows[0].get("count") if rows else 0) or 0)
 
 
-def _rows(group: dict[str, Any], user: str, extra: list[list[Any]], order_by: str, limit: int) -> list[Any]:
+def _order_by(group: dict[str, Any], order: str) -> str:
+    if order == "recent":
+        return "modified desc"
+    if order == "waiting" and group["entry_field"]:
+        return f"ifnull({group['entry_field']}, modified) asc"
+    return "modified asc"
+
+
+def _order_key(group: dict[str, Any], row, order: str) -> tuple[str, str]:
+    """The value each query was ordered by, to merge the queries into one list."""
+    moment = row.get("modified")
+    if order == "waiting" and group["entry_field"]:
+        moment = row.get(group["entry_field"]) or moment
+    return (str(moment or ""), str(row.get("name") or ""))
+
+
+def _rows(group: dict[str, Any], user: str, extra: list[list[Any]], order: str, limit: int) -> list[Any]:
     filters, or_filters = _filters(group, user, extra)
     fields = ["name", group["state_field"], "owner", "modified"]
     if group["title_field"]:
         fields.append(group["title_field"])
+    if group["entry_field"]:
+        fields.append(group["entry_field"])
+    order_by = _order_by(group, order)
     try:
         with quiet_reference_errors(frappe):
             return list(frappe.get_list(
@@ -296,6 +322,8 @@ def _serialize(group: dict[str, Any], row) -> dict[str, Any]:
         "creation": None,
         "modified": row.get("modified"),
         "last_activity": row.get("modified"),
+        # Since when the document has been in this stage, where the site records it.
+        "waiting_since": row.get(group["entry_field"]) if group["entry_field"] else None,
         "routing": {
             "mode": "Targets" if group["targeted"] else "Role",
             "targets": [],
@@ -326,14 +354,14 @@ def read_page(
     search_field: str = "all",
     start: int = 0,
     page_length: int = 25,
-    order: str = "recent",
+    order: str = DEFAULT_ORDER,
 ) -> dict[str, Any]:
     """One page of the worklist plus the employee's total, from a single stage plan."""
     start = max(0, min(int(start or 0), MAX_START))
     length = max(1, min(int(page_length or 25), MAX_PAGE_LENGTH))
     if search_field not in SEARCH_FIELDS:
         search_field = "all"
-    order = order if order in ORDERS else "recent"
+    order = order if order in ORDERS else DEFAULT_ORDER
     plan = _plan(user)
     # Every query returns its own first rows in the requested order, so merging
     # them yields the global first rows without reading the rest.
@@ -341,11 +369,11 @@ def read_page(
     found: dict[tuple[str, str], tuple[dict[str, Any], Any]] = {}
     for group in plan["groups"]:
         for extra in _search_variants(group, search, search_field):
-            for row in _rows(group, user, extra, ORDERS[order], needed):
+            for row in _rows(group, user, extra, order, needed):
                 found.setdefault((group["doctype"], row.get("name")), (group, row))
     ordered = sorted(
         found.values(),
-        key=lambda entry: (str(entry[1].get("modified") or ""), str(entry[1].get("name") or "")),
+        key=lambda entry: _order_key(entry[0], entry[1], order),
         reverse=order == "recent",
     )
     window = ordered[start : start + length + 1]
@@ -406,6 +434,8 @@ def read_detail(user: str, key: Any) -> dict[str, Any]:
     }
     if group["title_field"]:
         row[group["title_field"]] = document.get(group["title_field"])
+    if group["entry_field"]:
+        row[group["entry_field"]] = document.get(group["entry_field"])
     return {
         "item": _serialize(group, row),
         "document": document,
