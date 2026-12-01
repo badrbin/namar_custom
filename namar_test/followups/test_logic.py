@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import time
 import unittest
 from datetime import date, datetime
 
@@ -202,6 +203,116 @@ class FollowupsLogicTestCase(unittest.TestCase):
             plain_text("<p>اتصال &amp; متابعة</p><script>alert(1)</script>"),
             "اتصال & متابعة alert(1)",
         )
+
+    def test_plain_text_strips_ordinary_markup(self):
+        profile = "https://erp.example.com/app/user-profile/user@example.com"
+        cases = {
+            '<div class="ql-editor read-mode"><p>تم <strong>التركيب</strong><br>اليوم</p></div>': (
+                "تم التركيب اليوم"
+            ),
+            "<p><strong>نتيجة المتابعة:</strong></p><p>تم &lt;الاتصال&gt;<br>بنجاح</p>": (
+                "نتيجة المتابعة: تم <الاتصال> بنجاح"
+            ),
+            "Added <a href='/private/files/Ahmed%27s%20order.pdf' target='_blank'>Ahmed's order.pdf</a>": (
+                "Added Ahmed's order.pdf"
+            ),
+            '<p style="color: red; font-family: \'Arial\'">سطر أول</p>\n<p>سطر ثانٍ</p>': (
+                "سطر أول سطر ثانٍ"
+            ),
+            "<!-- ملاحظة داخلية -->نص ظاهر": "نص ظاهر",
+            "المقاس أقل من 90 &amp; أكبر من 80": "المقاس أقل من 90 & أكبر من 80",
+            # The mention as browsers save it now: ">" inside data-value is escaped.
+            (
+                '<p><span class="mention" data-id="user@example.com" '
+                f'data-value="&lt;a href=&quot;{profile}&quot; target=&quot;_blank&quot;&gt;Full Name" '
+                f'data-denotation-char="@" data-is-group="false" data-link="{profile}">'
+                '<span contenteditable="false"><span class="ql-mention-denotation-char">@</span>'
+                f'<a href="{profile}" target="_blank">Full Name</a></span></span> راجع الطلب</p>'
+            ): "@ Full Name راجع الطلب",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(plain_text(value), expected)
+        self.assertEqual(plain_text("<p>نص طويل للاختبار</p>", 7), "نص طويل")
+        self.assertEqual(plain_text(None), "")
+
+    def test_plain_text_removes_mention_whose_attribute_holds_unescaped_gt(self):
+        # Copied from a saved comment, with the names replaced. The editor wraps the
+        # mention in U+FEFF, which plain_text leaves as it is.
+        profile = "https://erp.example.com/app/user-profile/user@example.com"
+        data_value = f'data-value="&lt;a href=&quot;{profile}&quot; target=&quot;_blank&quot;>Full Name"'
+        shown = (
+            '\ufeff<span contenteditable="false"><span class="ql-mention-denotation-char">@</span>'
+            f'<a href="{profile}" target="_blank">Full Name</a></span>\ufeff</span>'
+        )
+        opening_tags = {
+            "data-value between the other attributes": (
+                f'<span class="mention" data-id="user@example.com" {data_value} '
+                f'data-denotation-char="@" data-is-group="false" data-link="{profile}">'
+            ),
+            "data-value last": (
+                '<span class="mention" data-denotation-char="@" data-id="user@example.com" '
+                f'data-is-group="false" data-link="{profile}" {data_value}>'
+            ),
+        }
+        for label, opening_tag in opening_tags.items():
+            with self.subTest(label):
+                comment = f'<div class="ql-editor read-mode"><p>{opening_tag}{shown} راجع الطلب</p></div>'
+                self.assertEqual(plain_text(comment), "\ufeff @ Full Name \ufeff راجع الطلب")
+
+        first, second = opening_tags.values()
+        two_mentions = f"<p>{first}{shown} و{second}{shown} للمتابعة</p>"
+        self.assertEqual(
+            plain_text(two_mentions),
+            "\ufeff @ Full Name \ufeff و \ufeff @ Full Name \ufeff للمتابعة",
+        )
+
+    def test_plain_text_keeps_tag_whole_when_quoted_attribute_holds_gt(self):
+        cases = {
+            '<a title="x > y" href="#">رابط</a> بعده': "رابط بعده",
+            "<a title='x > y' href='#'>رابط</a> بعده": "رابط بعده",
+            """<a title='قال "x > y"'>رابط</a> بعده""": "رابط بعده",
+            """<a title="it's > that">رابط</a> بعده""": "رابط بعده",
+            '<a title="<b>x</b> > y">رابط</a> بعده': "رابط بعده",
+            '<img alt="a > b\nc > d"> صورة': "صورة",
+            '<a title="x > y">أول</a> ثم <a title="z > w">ثانٍ</a>': "أول ثم ثانٍ",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(plain_text(value), expected)
+
+    def test_plain_text_leaves_text_after_unclosed_angle_bracket(self):
+        cases = {
+            "الكمية < 5 والباقي لاحقًا": "الكمية < 5 والباقي لاحقًا",
+            'الكمية < 5 للباب 36" والباقي لاحقًا': 'الكمية < 5 للباب 36" والباقي لاحقًا',
+            "الكمية < 5 للباب 36' والباقي لاحقًا": "الكمية < 5 للباب 36' والباقي لاحقًا",
+            "الكمية < 5 والباقي <b>لاحقًا</b>": "الكمية < 5 والباقي لاحقًا",
+            '<p>الكمية < 5 للباب 36" والباقي</p> ثم <b>تم</b>': 'الكمية < 5 للباب 36" والباقي ثم تم',
+            '<p>نص</p> <a href="https://example.com': 'نص <a href="https://example.com',
+            "نص ينتهي بـ <": "نص ينتهي بـ <",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(plain_text(value), expected)
+
+    def test_plain_text_ends_tag_at_first_gt_when_its_quotes_do_not_pair(self):
+        cases = {
+            '<p title="بلا إغلاق>نص</p> بعده': "نص بعده",
+            "<!-- don't -->نص ظاهر": "نص ظاهر",
+            "<!-- don't --><p>it's here</p>": "it's here",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(plain_text(value), expected)
+
+    def test_plain_text_scans_long_runs_of_angle_brackets_once(self):
+        # A scan that starts again at every "<" and runs to the end of the text
+        # needs many seconds at this size; one pass needs milliseconds.
+        run = "<" * 200_000
+        started = time.perf_counter()
+        self.assertEqual(plain_text(run), run)
+        self.assertEqual(plain_text(run + '">'), run[:-1])
+        self.assertLess(time.perf_counter() - started, 5)
 
     def test_unlinked_todo_uses_its_own_timeline(self):
         self.assertEqual(
