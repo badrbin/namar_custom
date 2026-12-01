@@ -329,6 +329,20 @@ def _approval_index_enabled() -> bool:
     return frappe.conf.get("followup_approval_index_enabled") in (True, 1, "1")
 
 
+def _approval_direct_enabled() -> bool:
+    # Takes precedence over the projection: the worklist is then read straight
+    # from the business documents with native permission-aware list queries.
+    return frappe.conf.get("followup_approval_direct_enabled") in (True, 1, "1")
+
+
+def _log_direct_failure(context: str) -> None:
+    # Diagnostic only; logging must never turn a handled failure into an HTTP error.
+    try:
+        frappe.log_error(title=f"Direct approval worklist failed: {context}", defer_insert=True)
+    except Exception:
+        pass
+
+
 def _index_unavailable() -> dict[str, Any]:
     # A worklist failure must not break the inbox/followups or silently return
     # the old, expensive resolver. Unknown is not a successful zero count.
@@ -336,6 +350,16 @@ def _index_unavailable() -> dict[str, Any]:
 
 
 def _approval_counts() -> dict[str, Any]:
+    if _approval_direct_enabled():
+        # An unexpected failure is unknown, never a successful zero, and never a
+        # silent switch to the projection or to the retired synchronous resolver.
+        try:
+            from namar_custom.followups import approval_direct
+
+            return approval_direct.read_counts(frappe.session.user)
+        except Exception:
+            _log_direct_failure("counts")
+            return _index_unavailable()
     if _approval_index_enabled():
         try:
             from namar_custom.followups import approval_index
@@ -406,12 +430,15 @@ def get_my_followups_counts() -> dict[str, Any]:
         "approvals": counts["approvals"],
     }
     attention_counts["total"] = sum(attention_counts.values()) if counts["approvals"] is not None else None
-    return {
+    result = {
         "counts": counts,
         "attention_counts": attention_counts,
         "approval_status": approval_status,
         "approval_message": approval_counts.get("message", ""),
     }
+    if approval_counts.get("mode"):
+        result["approval_mode"] = approval_counts["mode"]
+    return result
 
 
 def _followup_counts(user: str, current_date: str, priority: str = "") -> dict[str, int]:
@@ -732,6 +759,8 @@ def get_approvals(
     )
     start, length, query_length = page_window(limit_start, page_length)
 
+    if _approval_direct_enabled():
+        return _get_direct_approvals(user, normalized_search, normalized_search_scope, start, length)
     if _approval_index_enabled():
         return _get_indexed_approvals(
             user, normalized_search, normalized_search_scope, start, length, query_length
@@ -772,6 +801,59 @@ def _pending_approval_page(search, scope, start, length, state="updating", messa
         "counts": {"open": None},
     })
     return result
+
+
+def _get_direct_approvals(user, search, scope, start, length):
+    try:
+        from namar_custom.followups import approval_direct
+
+        page = approval_direct.read_page(
+            user, search=search, search_field=scope, start=start, page_length=length
+        )
+    except Exception:
+        _log_direct_failure("list")
+        return _pending_approval_page(
+            search, scope, start, length, "error", _index_unavailable()["message"]
+        )
+    result = {
+        "items": page["items"],
+        "limit_start": start,
+        "page_length": length,
+        "has_more": page["has_more"],
+        "next_start": page["next_start"],
+        "search": search,
+        "search_scope": scope,
+        "status": "ready",
+        "mode": page["mode"],
+        "counts": {"open": page["open"]},
+    }
+    if not search:
+        # The page and the counter come from one stage plan; a search result has
+        # no cheap exact total, so the interface shows what it has loaded.
+        result["total"] = page["open"]
+    return result
+
+
+def _get_direct_approval_detail(user, key):
+    from namar_custom.followups import approval_direct
+
+    try:
+        with quiet_reference_errors(frappe):
+            detail = approval_direct.read_detail(user, key)
+    except (frappe.PermissionError, frappe.DoesNotExistError):
+        frappe.throw(
+            "الموافقة غير متاحة لك أو لم تعد مفتوحة",
+            frappe.PermissionError,
+        )
+    reference_doc = detail["document"]
+    return {
+        "approval": detail["item"],
+        "reference": _reference_summary(reference_doc),
+        "available_actions": detail["available_actions"],
+        "permitted_roles": detail["permitted_roles"],
+        "timeline": _get_timeline(reference_doc),
+        "mode": approval_direct.MODE,
+    }
 
 
 def _get_indexed_approvals(user, search, scope, start, length, query_length):
@@ -838,6 +920,12 @@ def _get_indexed_approvals(user, search, scope, start, length, query_length):
 
 def get_approval_detail(action_name: str) -> dict[str, Any]:
     user = _assert_authenticated()
+
+    if _approval_direct_enabled():
+        # The key names a business document, which may be longer than a single name.
+        key = _required(action_name, "اسم الموافقة", MAX_REFERENCE_LENGTH * 2 + 2)
+        return _get_direct_approval_detail(user, key)
+
     name = _required(action_name, "اسم الموافقة", MAX_REFERENCE_LENGTH)
 
     # نتحقق بالقائمة ذات Permission Query بدل get_all أو قراءة DB مباشرة.
