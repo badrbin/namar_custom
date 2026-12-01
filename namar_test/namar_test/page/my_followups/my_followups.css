@@ -40,9 +40,9 @@
 }
 
 .mf-rtl-dialog .mf-date-chip.is-active {
-	background: #20262c;
-	border-color: #20262c;
-	color: #ffffff;
+	background: var(--text-color, #20262c);
+	border-color: var(--text-color, #20262c);
+	color: var(--card-bg, #ffffff);
 }
 
 .mf-rtl-dialog .mf-confirm-message {
@@ -73,6 +73,8 @@
 	--mf-surface: var(--card-bg, #ffffff);
 	--mf-soft: var(--control-bg, #f4f5f6);
 	--mf-dark: #20262c;
+	--mf-dark-hover: #11161b;
+	--mf-on-dark: #ffffff;
 	--mf-red: var(--red-600, #e03636);
 	--mf-red-soft: var(--red-100, #fee7e7);
 	--mf-orange: var(--orange-600, #e36b16);
@@ -85,6 +87,13 @@
 	padding: 6px 14px 18px;
 	/* Desk hands down text-align: left when the interface language is English. */
 	text-align: right;
+}
+
+/* In the dark theme the strong surface is the light one, as in Desk's own buttons. */
+[data-theme="dark"] .mf-page {
+	--mf-dark: var(--text-color, #f3f3f3);
+	--mf-dark-hover: var(--text-muted, #c7c7c7);
+	--mf-on-dark: var(--bg-color, #171717);
 }
 
 .mf-page,
@@ -1006,9 +1015,15 @@
 	background: var(--green-100, #e6f7ed);
 	border: 1px solid rgb(34 156 87 / 22%);
 	border-radius: 10px;
+	/* The tint is light in both themes, so what is written on it is dark in both. */
+	color: #1f272e;
 	display: flex;
 	gap: 12px;
 	padding: 13px 14px;
+}
+
+.mf-converted-followup-card .mf-link-button {
+	color: #1f272e;
 }
 
 .mf-converted-followup-icon {
@@ -1031,7 +1046,7 @@
 }
 
 .mf-converted-followup-card > div span {
-	color: var(--mf-muted);
+	color: #55606b;
 }
 
 .mf-mention-reply-heading {
@@ -1223,7 +1238,7 @@
 .mf-result-chip.is-active {
 	background: var(--mf-dark);
 	border-color: var(--mf-dark);
-	color: #ffffff;
+	color: var(--mf-on-dark);
 }
 
 .mf-timeline {
@@ -1396,18 +1411,18 @@
 .mf-action-btn.is-primary {
 	background: var(--mf-dark);
 	border: 1px solid var(--mf-dark);
-	color: #ffffff;
+	color: var(--mf-on-dark);
 }
 
 .mf-action-btn.is-primary .icon {
 	--icon-stroke: currentColor;
-	color: #ffffff;
+	color: var(--mf-on-dark);
 	stroke: currentColor;
 }
 
 .mf-action-btn.is-primary:hover {
-	background: #11161b;
-	border-color: #11161b;
+	background: var(--mf-dark-hover);
+	border-color: var(--mf-dark-hover);
 }
 
 .mf-action-btn.is-danger {
@@ -1887,6 +1902,16 @@
 	.mf-detail-actions.is-mention .mf-action-btn {
 		font-size: 13px;
 		padding-inline: 10px;
+	}
+
+	.mf-detail-actions.is-followup {
+		grid-template-columns: 1fr 1fr;
+	}
+
+	.mf-detail-actions.is-followup .mf-action-btn {
+		font-size: 14px;
+		min-width: 0;
+		padding-inline: 8px;
 	}
 
 	.mf-detail-actions.is-followup .mf-complete {

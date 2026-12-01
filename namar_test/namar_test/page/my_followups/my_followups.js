@@ -1058,6 +1058,16 @@ class NamarMyFollowups {
 		`;
 	}
 
+	followup_state_label(detail, due) {
+		const status = String(detail.status || "Open");
+		if (status === "Closed") return __("مغلقة");
+		if (status !== "Open") return __("ملغاة");
+		if (due.is_overdue) return __("متأخرة");
+		if (due.tone === "today") return __("اليوم");
+		if (due.tone === "upcoming") return __("قادمة");
+		return __("مفتوحة");
+	}
+
 	followup_requester(item) {
 		const user = this.first(item.requested_by, item.assigned_by);
 		const assignee = this.first(item.allocated_to, frappe.session?.user);
@@ -1214,11 +1224,7 @@ class NamarMyFollowups {
 					</button>
 					<div class="mf-reference-summary is-split">
 						<span class="mf-status-pill mf-mention-state-pill is-${status.key}">${this.escape(status.label)}</span>
-						${reference_name || display_reference_title ? `<span class="mf-reference-identity">
-							${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
-							${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
-							${display_reference_title ? `<span class="mf-reference-title">${this.escape(display_reference_title)}</span>` : ""}
-						</span>` : ""}
+						${this.reference_identity(reference_name, display_reference_title)}
 					</div>
 					${reference_type && reference_name ? `
 						<button type="button" class="mf-link-button mf-open-reference">
@@ -1316,6 +1322,16 @@ class NamarMyFollowups {
 		`);
 
 		if (can_reply) this.init_mention_reply_editor();
+	}
+
+	reference_identity(reference_name, title) {
+		// Employees name a request by its number; the title says whose it is.
+		if (!reference_name && !title) return "";
+		return `<span class="mf-reference-identity">
+			${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+			${title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
+			${title ? `<span class="mf-reference-title">${this.escape(title)}</span>` : ""}
+		</span>`;
 	}
 
 	latest_mention_index(messages, detail) {
@@ -1461,7 +1477,7 @@ class NamarMyFollowups {
 			detail.summary
 		);
 		const show_requested = requested && this.plain_text(requested) !== this.plain_text(title);
-		const status = this.first(detail.work_state_label, detail.status_label, detail.status, __("مفتوحة"));
+		const status = this.followup_state_label(detail, due);
 		const timeline = this.first_array(detail.timeline, detail.activities, detail.activity);
 		const permissions = detail.permissions || {};
 		const can_complete = permissions.can_complete !== false;
@@ -1478,11 +1494,9 @@ class NamarMyFollowups {
 						${this.icon("arrow-right", "sm")}
 						<span>${this.escape(__("القائمة"))}</span>
 					</button>
-					<div class="mf-reference-summary">
-						<span class="mf-status-pill is-${due.tone}">${this.escape(due.is_overdue ? __("متأخرة") : status)}</span>
-						${display_reference_title ? `<span>${this.escape(display_reference_title)}</span>` : ""}
-						${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
-						${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+					<div class="mf-reference-summary is-split">
+						<span class="mf-status-pill is-${due.tone}">${this.escape(status)}</span>
+						${this.reference_identity(reference_name, display_reference_title)}
 					</div>
 					${reference_type && reference_name ? `
 						<button type="button" class="mf-link-button mf-open-reference">
@@ -1510,14 +1524,6 @@ class NamarMyFollowups {
 						</section>
 					` : ""}
 
-					<section class="mf-section mf-timeline-section">
-						<h3>${this.escape(__("سجل المتابعة"))}</h3>
-						${this.render_timeline(timeline, {
-							include_current: detail.status === "Open",
-							current_label: this.first(detail.current_step, detail.work_state_label, __("بانتظار الإجراء")),
-						})}
-					</section>
-
 					${can_complete ? `
 						<section class="mf-section mf-result-section">
 							<div class="mf-section-heading">
@@ -1533,6 +1539,14 @@ class NamarMyFollowups {
 								placeholder="${this.escape(__("اكتب ما تم، أو اتركها فارغة"))}"></textarea>
 						</section>
 					` : ""}
+
+					<section class="mf-section mf-timeline-section">
+						<h3>${this.escape(__("سجل المتابعة"))}</h3>
+						${this.render_timeline(timeline, {
+							include_current: detail.status === "Open",
+							current_label: this.first(detail.current_step, detail.work_state_label, __("بانتظار الإجراء")),
+						})}
+					</section>
 				</div>
 
 				<footer class="mf-detail-actions is-followup">
@@ -1571,6 +1585,9 @@ class NamarMyFollowups {
 		// A direct worklist takes the workflow action here; the document stays one tap away.
 		const act_here = this.approval_direct && actions.length > 0;
 		const single_action = actions.filter((entry) => !entry.cancels).length === 1;
+		// With the actions as buttons, a box that only repeats the stage adds nothing.
+		const summary_text = this.plain_text(summary || "");
+		const show_review_box = !act_here || (Boolean(summary_text) && summary_text !== title);
 
 		this.$detail.html(`
 			<div class="mf-detail-layout is-approval">
@@ -1579,11 +1596,9 @@ class NamarMyFollowups {
 						${this.icon("arrow-right", "sm")}
 						<span>${this.escape(__("القائمة"))}</span>
 					</button>
-					<div class="mf-reference-summary">
+					<div class="mf-reference-summary is-split">
 						<span class="mf-status-pill is-review">${this.escape(__("بانتظار المراجعة"))}</span>
-						${display_reference_title ? `<span>${this.escape(display_reference_title)}</span>` : ""}
-						${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
-						${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+						${this.reference_identity(reference_name, display_reference_title)}
 					</div>
 					${act_here ? `
 						<button type="button" class="mf-link-button mf-open-approval">
@@ -1606,11 +1621,13 @@ class NamarMyFollowups {
 						${this.approval_routing_notice(detail)}
 					</section>
 
-					<section class="mf-section">
-						<h3>${this.escape(__("المطلوب للمراجعة"))}</h3>
-						<div class="mf-required-box">${this.escape(this.plain_text(summary || __("افتح المستند لمراجعة تفاصيل الموافقة.")))}</div>
-						${actions.length && !act_here ? `<p class="mf-role-line">${this.escape(__("الإجراءات المتاحة لك: {0}", [actions.map((entry) => entry.action).join("، ")]))}</p>` : ""}
-					</section>
+					${show_review_box ? `
+						<section class="mf-section">
+							<h3>${this.escape(__("المطلوب للمراجعة"))}</h3>
+							<div class="mf-required-box">${this.escape(summary_text || __("افتح المستند لمراجعة تفاصيل الموافقة."))}</div>
+							${actions.length && !act_here ? `<p class="mf-role-line">${this.escape(__("الإجراءات المتاحة لك: {0}", [actions.map((entry) => entry.action).join("، ")]))}</p>` : ""}
+						</section>
+					` : ""}
 
 					${timeline.length ? `
 						<section class="mf-section mf-timeline-section">
@@ -2681,6 +2698,8 @@ class NamarMyFollowups {
 	prepare_dialog_rtl(dialog) {
 		if (!dialog?.$wrapper) return;
 		dialog.$wrapper.addClass("mf-rtl-dialog").attr("dir", "rtl");
+		// Each of these dialogs is built for one use: once it has closed it leaves the page.
+		dialog.$wrapper.on?.("hidden.bs.modal", () => dialog.$wrapper.remove?.());
 	}
 
 	last_message_content(messages) {
