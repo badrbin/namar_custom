@@ -183,10 +183,39 @@ def close_on_cancel(doc, method: str | None = None) -> None:
         _log("cancel", doc.doctype, doc.name)
 
 
-def _finished_since(doctype: str, document, state_field: str | None, states: frozenset[str]) -> Any:
+def _stage_labels(states: frozenset[str]) -> frozenset[str]:
+    """Finished stages as the workflow history records them.
+
+    The framework writes the stage into the history in the language of the employee
+    who took the action, so "Cancelled" also appears under its translations.
+    """
+
+    labels = set(states)
+    try:
+        languages = {
+            row.get("language")
+            for row in frappe.get_all("User", filters={"enabled": 1}, fields=["language"], distinct=True)
+        }
+        languages.add(frappe.db.get_default("lang"))
+        for language in languages - {None, ""}:
+            labels.update(frappe._(state, lang=language) for state in states)
+    except Exception:
+        # The untranslated names still match; an unmatched entry only keeps a follow-up open.
+        pass
+    return frozenset(labels)
+
+
+def _finished_since(
+    doctype: str,
+    document,
+    state_field: str | None,
+    states: frozenset[str],
+    labels: frozenset[str] | None = None,
+) -> Any:
     """When the document was finished, or None while it is not finished or that is unknown."""
 
     state = document.get(state_field) if state_field else None
+    labels = labels if labels is not None else states
     if states and state in states:
         history = frappe.get_all(
             "Comment",
@@ -203,7 +232,7 @@ def _finished_since(doctype: str, document, state_field: str | None, states: fro
         # Walk back through the stages while they are finished ones: the document
         # was finished when it entered the first of them.
         for row in history:
-            if plain_text(row.content) not in states:
+            if plain_text(row.content) not in labels:
                 break
             since = row.creation
         return since or document.get(STAGE_ENTRY_FIELD)
@@ -250,6 +279,7 @@ def close_backlog(dry_run: bool = True) -> dict[str, Any]:
                 state_field, states = None, frozenset()
             if meta.has_field(STAGE_ENTRY_FIELD):
                 fields.append(STAGE_ENTRY_FIELD)
+            labels = _stage_labels(states)
         except Exception:
             report["errors"] += 1
             _log("backlog", doctype, "")
@@ -264,7 +294,7 @@ def close_backlog(dry_run: bool = True) -> dict[str, Any]:
                 limit_page_length=0,
             ):
                 try:
-                    since = _finished_since(doctype, document, state_field, states)
+                    since = _finished_since(doctype, document, state_field, states, labels)
                     is_finished = bool(
                         (states and document.get(state_field) in states)
                         or int(document.get("docstatus") or 0) == 2
