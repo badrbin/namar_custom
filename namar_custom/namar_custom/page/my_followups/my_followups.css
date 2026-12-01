@@ -424,8 +424,8 @@
 .mf-mention-item {
 	align-items: flex-start;
 	gap: 11px;
-	min-height: 154px;
-	padding: 15px 16px;
+	min-height: 0;
+	padding: 13px 16px;
 }
 
 .mf-mention-unread-dot {
@@ -445,8 +445,7 @@
 }
 
 .mf-mention-avatar,
-.mf-message-avatar,
-.mf-mention-hero-avatar {
+.mf-message-avatar {
 	flex: 0 0 auto;
 }
 
@@ -475,9 +474,12 @@
 	white-space: nowrap;
 }
 
-.mf-mention-item.is-unread .mf-mention-item-head h3,
-.mf-mention-item.is-unread .mf-mention-subject {
+.mf-mention-item.is-unread .mf-mention-item-head h3 {
 	font-weight: 720;
+}
+
+.mf-mention-item.is-unread .mf-mention-preview {
+	color: var(--mf-ink);
 }
 
 .mf-mention-item-head time {
@@ -486,20 +488,15 @@
 	white-space: nowrap;
 }
 
-.mf-mention-subject {
-	color: var(--mf-ink);
-	font-size: 13px;
-	font-weight: 600;
-}
-
 .mf-mention-preview {
 	-webkit-box-orient: vertical;
 	-webkit-line-clamp: 2;
 	color: var(--mf-muted);
 	display: -webkit-box;
-	font-size: 12px;
-	line-height: 1.55;
-	max-height: 3.1em;
+	font-size: 13px;
+	line-height: 1.6;
+	margin: 3px 0 0;
+	max-height: 3.2em;
 	overflow: hidden;
 }
 
@@ -524,8 +521,18 @@
 	white-space: nowrap;
 }
 
-.mf-mention-reference > span {
-	padding-inline: 4px;
+.mf-mention-reference strong {
+	color: var(--mf-ink);
+	direction: ltr;
+	flex: none;
+	font-weight: 650;
+	unicode-bidi: isolate;
+}
+
+.mf-mention-reference-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .mf-mention-count,
@@ -701,6 +708,28 @@
 	font-size: 13px;
 }
 
+/* Document number and title stay on one line; the title gives way first. */
+.mf-reference-identity {
+	align-items: center;
+	display: inline-flex;
+	gap: 7px;
+	max-width: 100%;
+	min-width: 0;
+}
+
+.mf-reference-identity strong {
+	direction: ltr;
+	flex: none;
+	unicode-bidi: isolate;
+}
+
+.mf-reference-title {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 .mf-reference-divider {
 	color: var(--mf-muted);
 	padding-inline: 1px;
@@ -797,23 +826,17 @@
 	padding: 0 2px 20px;
 }
 
-.mf-mention-hero {
-	align-items: center;
-	display: flex;
-	gap: 14px;
+/* The latest message leads the detail, with the reply straight under it. */
+.mf-mention-latest .mf-message-card p {
+	font-size: 15px;
 }
 
-.mf-detail-hero.mf-mention-hero h2 {
-	font-size: clamp(22px, 2vw, 29px);
-	margin-bottom: 8px;
-}
-
-.mf-mention-hero-avatar .avatar {
-	box-shadow: 0 0 0 1px var(--mf-border);
+.mf-mention-latest + .mf-mention-reply-section {
+	margin-top: 16px;
 }
 
 .mf-mention-thread-section {
-	margin-top: 8px;
+	margin-top: 20px;
 }
 
 .mf-mention-messages {
@@ -1334,7 +1357,7 @@
 }
 
 .mf-queue-skeleton.is-mention {
-	min-height: 154px;
+	min-height: 104px;
 }
 
 .mf-queue-skeleton.is-mention .mf-skeleton-icon {
@@ -1575,7 +1598,12 @@
 	}
 
 	.mf-mention-item {
-		min-height: 142px;
+		min-height: 0;
+		padding: 12px 13px;
+	}
+
+	.mf-queue-skeleton.is-mention {
+		min-height: 98px;
 	}
 
 	.mf-mention-unread-dot {
@@ -1627,12 +1655,49 @@
 		font-size: 23px;
 	}
 
-	.mf-mention-hero {
-		align-items: flex-start;
+	/* Keep the message and the reply box inside the first screen. */
+	.mf-detail-reference-bar.mf-mention-reference-bar {
+		min-height: 0;
+		padding: 8px 12px;
 	}
 
-	.mf-detail-hero.mf-mention-hero h2 {
-		font-size: 21px;
+	/* The status stays beside the buttons; the document number and title get a row of their own. */
+	.mf-detail-reference-bar {
+		align-items: center;
+	}
+
+	.mf-reference-summary.is-split {
+		display: contents;
+	}
+
+	.mf-reference-summary.is-split .mf-status-pill {
+		order: 1;
+	}
+
+	.mf-detail-reference-bar .mf-link-button {
+		order: 2;
+	}
+
+	.mf-reference-summary.is-split .mf-reference-identity {
+		flex: 1 1 100%;
+		order: 3;
+	}
+
+	.mf-mention-detail-scroll {
+		padding: 12px 12px 18px;
+	}
+
+	.mf-mention-latest + .mf-mention-reply-section {
+		margin-top: 12px;
+	}
+
+	.mf-mention-reply-editor .ql-editor {
+		min-height: 76px;
+	}
+
+	/* The button beside the heading says the same; the send button moves up. */
+	.mf-mention-reply-hint {
+		display: none;
 	}
 
 	.mf-mention-message {
@@ -1673,9 +1738,14 @@
 		display: flex;
 	}
 
-	.mf-detail-actions.is-mention .mf-mention-convert,
 	.mf-detail-actions.is-mention .mf-mention-reopen {
 		flex-basis: 100%;
+	}
+
+	/* Closing and converting share one row, so the reply stays in view. */
+	.mf-detail-actions.is-mention .mf-action-btn {
+		font-size: 13px;
+		padding-inline: 10px;
 	}
 
 	.mf-complete-next {

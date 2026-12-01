@@ -1037,16 +1037,16 @@ class NamarMyFollowups {
 		const name = this.item_key(item);
 		const sender = this.first(item.latest_from_user_name, this.user_display(item.latest_from_user), __("مرسل غير معروف"));
 		const preview = this.plain_text(this.first(item.latest_preview_plain, __("ذكرك في تعليق")));
-		const reference_type = this.reference_type(item);
+		// Employees name a request by its number; the title says whose it is.
 		const reference_name = this.reference_name(item);
 		const reference_title = this.first(item.reference_title, reference_name);
-		const reference_label = this.join_meta([reference_type, reference_title]);
+		const display_title = reference_title && reference_title !== reference_name ? reference_title : "";
 		const count = Math.max(1, this.number(item.mention_count));
 		const unread = Boolean(item.unread);
 		const is_active = String(name) === String(this.state.selected_name);
 		const status = this.mention_status(item);
 		const time = this.format_relative_datetime(item.latest_mentioned_at);
-		const aria_label = this.mention_aria_label(item, sender, preview, reference_title);
+		const aria_label = this.mention_aria_label(item, sender, preview, this.join_text([reference_name, display_title]));
 
 		return `
 			<article class="mf-queue-item mf-mention-item ${unread ? "is-unread" : ""} ${is_active ? "is-active" : ""}"
@@ -1059,11 +1059,15 @@ class NamarMyFollowups {
 						<h3>${this.escape(sender)}</h3>
 						${time ? `<time datetime="${this.escape_attr(item.latest_mentioned_at)}">${this.escape(time)}</time>` : ""}
 					</div>
-					<p class="mf-mention-subject">${this.escape(__("ذكرك في تعليق"))}</p>
 					<p class="mf-mention-preview">${this.escape(preview)}</p>
 					<div class="mf-mention-item-foot">
-						${reference_label ? `<span class="mf-mention-reference">${this.icon("file", "xs")}${reference_label}</span>` : ""}
-						${count > 1 ? `<span class="mf-mention-count">${this.escape(__("{0} رسائل", [count]))}</span>` : ""}
+						${reference_name || display_title ? `<span class="mf-mention-reference">
+							${this.icon("file", "xs")}
+							${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+							${reference_name && display_title ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
+							${display_title ? `<span class="mf-mention-reference-title">${this.escape(display_title)}</span>` : ""}
+						</span>` : ""}
+						${count > 1 ? `<span class="mf-mention-count">${this.escape(this.messages_label(count))}</span>` : ""}
 						${status.key !== "open" ? `<span class="mf-mention-status is-${status.key}">${this.escape(status.label)}</span>` : ""}
 					</div>
 				</div>
@@ -1132,17 +1136,11 @@ class NamarMyFollowups {
 		const detail = this.state.detail || {};
 		const messages = this.first_array(detail.messages);
 		const permissions = detail.permissions || {};
-		const latest_comment = this.first(detail.latest_comment);
-		const latest_message = messages.find((message) => (
-			message.comment === latest_comment || message.event_key === latest_comment
-		)) || messages[messages.length - 1] || {};
-		const sender = this.first(
-			detail.latest_from_user_name,
-			this.user_display(detail.latest_from_user),
-			latest_message.from_user_name,
-			this.user_display(latest_message.from_user),
-			__("مرسل غير معروف")
-		);
+		// The message that brought the conversation here comes first and in full,
+		// the reply right under it, and everything earlier after that, newest first.
+		const latest_index = this.latest_mention_index(messages, detail);
+		const latest_message = latest_index >= 0 ? messages[latest_index] : null;
+		const earlier = messages.filter((_, index) => index !== latest_index).reverse();
 		const reference_type = this.reference_type(detail);
 		const reference_name = this.reference_name(detail);
 		const reference_title = this.first(detail.reference_title, reference_name);
@@ -1172,14 +1170,13 @@ class NamarMyFollowups {
 						${this.icon("arrow-right", "sm")}
 						<span>${this.escape(__("القائمة"))}</span>
 					</button>
-					<div class="mf-reference-summary">
-						<span class="mf-status-pill mf-read-pill ${detail.unread ? "is-unread" : "is-read"}">
-							${this.escape(detail.unread ? __("غير مقروءة") : __("مقروءة"))}
-						</span>
+					<div class="mf-reference-summary is-split">
 						<span class="mf-status-pill mf-mention-state-pill is-${status.key}">${this.escape(status.label)}</span>
-						${display_reference_title ? `<span>${this.escape(display_reference_title)}</span>` : ""}
-						${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
-						${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+						${reference_name || display_reference_title ? `<span class="mf-reference-identity">
+							${reference_name ? `<strong>${this.escape(reference_name)}</strong>` : ""}
+							${display_reference_title && reference_name ? `<span class="mf-reference-divider" aria-hidden="true">·</span>` : ""}
+							${display_reference_title ? `<span class="mf-reference-title">${this.escape(display_reference_title)}</span>` : ""}
+						</span>` : ""}
 					</div>
 					${reference_type && reference_name ? `
 						<button type="button" class="mf-link-button mf-open-reference">
@@ -1190,25 +1187,37 @@ class NamarMyFollowups {
 				</header>
 
 				<div class="mf-detail-scroll mf-mention-detail-scroll">
-					<section class="mf-detail-hero mf-mention-hero">
-						<div class="mf-mention-hero-avatar">${this.mention_avatar(this.first(detail.latest_from_user, latest_message.from_user), sender, "avatar-medium")}</div>
-						<div>
-							<h2>${this.escape(__("ذكرك {0} في تعليق", [sender]))}</h2>
-							<div class="mf-detail-meta">
-								${reference_type ? `<span>${this.icon("file", "xs")}${this.escape(reference_type)}</span>` : ""}
-								${this.first(detail.latest_mentioned_at, latest_message.mentioned_at) ? `<span>${this.icon("calendar", "xs")}${this.escape(this.format_datetime(this.first(detail.latest_mentioned_at, latest_message.mentioned_at)))}</span>` : ""}
-								${this.number(detail.mention_count) > 1 ? `<span>${this.icon("comment", "xs")}${this.escape(__("{0} رسائل", [this.number(detail.mention_count)]))}</span>` : ""}
-							</div>
-						</div>
+					<section class="mf-mention-latest" aria-label="${this.escape(__("آخر رسالة"))}">
+						${latest_message
+							? this.render_mention_message(latest_message, { is_current: true, tag: "div" })
+							: `<div class="mf-inline-empty">${this.escape(__("لا توجد رسائل سياق متاحة."))}</div>`}
 					</section>
 
-					<section class="mf-section mf-mention-thread-section" aria-labelledby="mf-mention-thread-heading">
-						<div class="mf-section-heading">
-							<h3 id="mf-mention-thread-heading">${this.escape(__("المحادثة والسياق"))}</h3>
-							<span class="mf-thread-count">${this.escape(__("{0} رسائل", [messages.length]))}</span>
-						</div>
-						${this.render_mention_messages(messages, detail)}
-					</section>
+					${can_reply ? `
+						<section class="mf-section mf-mention-reply-section">
+							<div class="mf-mention-reply-heading">
+								<h3>${this.escape(__("الرد"))}</h3>
+								<button type="button" class="mf-mention-picker-trigger" aria-label="${this.escape(__("ذكر موظف في الرد"))}">
+									<span aria-hidden="true">@</span>
+									<span>${this.escape(__("ذكر موظف"))}</span>
+								</button>
+							</div>
+							<div id="mf-mention-reply" class="mf-mention-reply-editor" dir="rtl"></div>
+							<p class="mf-mention-reply-hint">${this.escape(__("اكتب @ أو اضغط «ذكر موظف» لإضافة منشن."))}</p>
+							<div class="mf-mention-reply-actions">
+								<button type="button" class="mf-action-btn is-primary mf-mention-reply">
+									${this.icon("reply", "sm")}
+									<span>${this.escape(__("إرسال الرد"))}</span>
+								</button>
+								${can_close ? `
+									<button type="button" class="mf-action-btn is-secondary mf-mention-reply-close">
+										${this.icon("tick", "sm")}
+										<span>${this.escape(has_open_followup ? __("إرسال وإرجاع للمتابعة") : __("إرسال وإغلاق"))}</span>
+									</button>
+								` : ""}
+							</div>
+						</section>
+					` : ""}
 
 					${show_followup_card ? `
 						<section class="mf-section mf-converted-followup-card">
@@ -1226,29 +1235,15 @@ class NamarMyFollowups {
 						</section>
 					` : ""}
 
-					${can_reply ? `
-						<section class="mf-section mf-mention-reply-section">
-							<div class="mf-mention-reply-heading">
-								<h3>${this.escape(__("الرد"))}</h3>
-								<button type="button" class="mf-mention-picker-trigger" aria-label="${this.escape(__("ذكر موظف في الرد"))}">
-									<span aria-hidden="true">@</span>
-									<span>${this.escape(__("ذكر موظف"))}</span>
-								</button>
+					${earlier.length ? `
+						<section class="mf-section mf-mention-thread-section" aria-labelledby="mf-mention-thread-heading">
+							<div class="mf-section-heading">
+								<h3 id="mf-mention-thread-heading">${this.escape(__("الرسائل السابقة"))}</h3>
+								<span class="mf-thread-count">${this.escape(this.messages_label(earlier.length))}</span>
 							</div>
-							<div id="mf-mention-reply" class="mf-mention-reply-editor" dir="rtl"></div>
-							<p class="mf-mention-reply-hint">${this.escape(__("اكتب @ أو اضغط «ذكر موظف» لإضافة منشن."))}</p>
-							<div class="mf-mention-reply-actions">
-								<button type="button" class="mf-action-btn is-primary mf-mention-reply">
-									${this.icon("send", "sm")}
-									<span>${this.escape(__("إرسال الرد"))}</span>
-								</button>
-								${can_close ? `
-									<button type="button" class="mf-action-btn is-secondary mf-mention-reply-close">
-										${this.icon("tick", "sm")}
-										<span>${this.escape(has_open_followup ? __("إرسال وإرجاع للمتابعة") : __("إرسال وإغلاق"))}</span>
-									</button>
-								` : ""}
-							</div>
+							<ol class="mf-mention-messages">
+								${earlier.map((message) => this.render_mention_message(message)).join("")}
+							</ol>
 						</section>
 					` : ""}
 				</div>
@@ -1268,7 +1263,7 @@ class NamarMyFollowups {
 							</button>
 						` : ""}
 						${can_convert ? `
-							<button type="button" class="mf-action-btn is-primary mf-mention-convert">
+							<button type="button" class="mf-action-btn is-secondary mf-mention-convert">
 								${this.icon("clipboard", "sm")}
 								<span>${this.escape(__("تحويل إلى متابعة"))}</span>
 							</button>
@@ -1279,6 +1274,28 @@ class NamarMyFollowups {
 		`);
 
 		if (can_reply) this.init_mention_reply_editor();
+	}
+
+	latest_mention_index(messages, detail) {
+		const latest_comment = this.first(detail.latest_comment);
+		let index = -1;
+		if (latest_comment) {
+			messages.forEach((message, position) => {
+				if (message.comment === latest_comment || message.event_key === latest_comment) index = position;
+			});
+		}
+		if (index >= 0) return index;
+		for (let position = messages.length - 1; position >= 0; position -= 1) {
+			if (messages[position].event_type !== "Reply") return position;
+		}
+		return messages.length - 1;
+	}
+
+	messages_label(count) {
+		const total = this.number(count);
+		if (total === 1) return __("رسالة واحدة");
+		if (total === 2) return __("رسالتان");
+		return __("{0} رسائل", [total]);
 	}
 
 	init_mention_reply_editor() {
@@ -1355,37 +1372,24 @@ class NamarMyFollowups {
 		quill.focus();
 	}
 
-	render_mention_messages(messages, detail) {
-		if (!messages.length) {
-			return `<div class="mf-inline-empty">${this.escape(__("لا توجد رسائل سياق متاحة."))}</div>`;
-		}
-		const latest_comment = this.first(detail.latest_comment);
-		const has_latest_match = Boolean(latest_comment) && messages.some((message) => message.comment === latest_comment || message.event_key === latest_comment);
-
-		return `<ol class="mf-mention-messages">
-			${messages.map((message, index) => {
-				const sender = this.first(message.from_user_name, this.user_display(message.from_user), __("مرسل غير معروف"));
-				const content = this.plain_multiline(message.content_plain);
-				const is_current = has_latest_match
-					? message.comment === latest_comment || message.event_key === latest_comment
-					: index === messages.length - 1;
-				return `
-					<li class="mf-mention-message ${is_current ? "is-current" : ""}">
-						<div class="mf-message-avatar">${this.mention_avatar(message.from_user, sender, "avatar-medium")}</div>
-						<article class="mf-message-card">
-							<header>
-								<strong>${this.escape(sender)}</strong>
-								<div class="mf-message-meta">
-									${is_current ? `<span>${this.escape(__("ذكرك هنا"))}</span>` : ""}
-									${message.mentioned_at ? `<time datetime="${this.escape_attr(message.mentioned_at)}">${this.escape(this.format_datetime(message.mentioned_at))}</time>` : ""}
-								</div>
-							</header>
-							<p dir="auto">${this.escape(content || __("رسالة بلا نص"))}</p>
-						</article>
-					</li>
-				`;
-			}).join("")}
-		</ol>`;
+	render_mention_message(message, { is_current = false, tag = "li" } = {}) {
+		const sender = this.first(message.from_user_name, this.user_display(message.from_user), __("مرسل غير معروف"));
+		const content = this.plain_multiline(message.content_plain);
+		return `
+			<${tag} class="mf-mention-message ${is_current ? "is-current" : ""}">
+				<div class="mf-message-avatar">${this.mention_avatar(message.from_user, sender, "avatar-medium")}</div>
+				<article class="mf-message-card">
+					<header>
+						<strong>${this.escape(sender)}</strong>
+						<div class="mf-message-meta">
+							${is_current ? `<span>${this.escape(__("ذكرك هنا"))}</span>` : ""}
+							${message.mentioned_at ? `<time datetime="${this.escape_attr(message.mentioned_at)}">${this.escape(this.format_datetime(message.mentioned_at))}</time>` : ""}
+						</div>
+					</header>
+					<p dir="auto">${this.escape(content || __("رسالة بلا نص"))}</p>
+				</article>
+			</${tag}>
+		`;
 	}
 
 	render_followup_detail() {
@@ -2578,6 +2582,10 @@ class NamarMyFollowups {
 
 	icon(name, size = "sm") {
 		return frappe.utils.icon(name, size);
+	}
+
+	join_text(values) {
+		return [...new Set(values.filter(Boolean).map(String))].join(" · ");
 	}
 
 	join_meta(values) {
