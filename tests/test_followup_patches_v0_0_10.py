@@ -77,5 +77,73 @@ class MarkReadMentionNotificationsPatchTestCase(unittest.TestCase):
         )
 
 
+class Row(dict):
+    __getattr__ = dict.get
+
+
+class SetFollowupRequestersPatchTestCase(unittest.TestCase):
+    def run_patch(self, threads, todos, senders, *, fail=False):
+        fake_frappe = ModuleType("frappe")
+        remembered, logged, event_filters = [], [], []
+
+        def get_value(doctype, name, fieldname=None, **kwargs):
+            if doctype == "ToDo":
+                return todos.get(name)
+            event_filters.append((name, kwargs))
+            return senders.get(name["thread"])
+
+        def get_all(doctype, **kwargs):
+            if fail:
+                raise RuntimeError("database")
+            return threads
+
+        fake_frappe.db = SimpleNamespace(table_exists=lambda doctype: True, get_value=get_value)
+        fake_frappe.get_all = get_all
+        fake_frappe.log_error = lambda **kwargs: logged.append(kwargs)
+        service = ModuleType("namar_test.followups.service")
+        service._remember_requester = lambda *args: remembered.append(args)
+        load_patch(
+            "set_followup_requesters", fake_frappe, {"namar_test.followups.service": service}
+        ).execute()
+        return remembered, logged, event_filters
+
+    def test_sender_is_the_latest_message_before_the_conversion(self):
+        threads = [
+            Row(name="T-1", for_user="me@x.com", converted_to_todo="TODO-1",
+                converted_at="2026-11-10 10:00:00", latest_from_user="later@x.com"),
+            Row(name="T-2", for_user="me@x.com", converted_to_todo="TODO-2", converted_at=None,
+                latest_from_user="fallback@x.com"),
+            Row(name="T-3", for_user="me@x.com", converted_to_todo="TODO-HAS-SENDER", latest_from_user="a@x.com"),
+            Row(name="T-4", for_user="me@x.com", converted_to_todo="TODO-OTHER-ASSIGNEE", latest_from_user="a@x.com"),
+            Row(name="T-5", for_user="me@x.com", converted_to_todo="TODO-GONE", latest_from_user="a@x.com"),
+        ]
+        todos = {
+            "TODO-1": Row(name="TODO-1", sender=None, allocated_to="me@x.com"),
+            "TODO-2": Row(name="TODO-2", sender="", allocated_to="me@x.com"),
+            "TODO-HAS-SENDER": Row(name="TODO-HAS-SENDER", sender="kept@x.com", allocated_to="me@x.com"),
+            "TODO-OTHER-ASSIGNEE": Row(name="TODO-OTHER-ASSIGNEE", sender=None, allocated_to="them@x.com"),
+        }
+
+        remembered, logged, event_filters = self.run_patch(threads, todos, {"T-1": "asked@x.com"})
+
+        self.assertEqual(
+            remembered,
+            [("TODO-1", "asked@x.com", "me@x.com"), ("TODO-2", "fallback@x.com", "me@x.com")],
+        )
+        self.assertEqual(
+            event_filters[0][0],
+            {"thread": "T-1", "for_user": "me@x.com", "event_type": "Mention",
+             "mentioned_at": ["<=", "2026-11-10 10:00:00"]},
+        )
+        self.assertEqual(event_filters[0][1], {"order_by": "mentioned_at desc"})
+        self.assertNotIn("mentioned_at", event_filters[1][0])
+        self.assertEqual(logged, [])
+
+    def test_failure_never_stops_the_update_and_patch_is_registered(self):
+        remembered, logged, _ = self.run_patch([], {}, {}, fail=True)
+        self.assertEqual((remembered, len(logged)), ([], 1))
+        self.assertIn("namar_test.patches.v0_0_10.set_followup_requesters", registered_patches())
+
+
 if __name__ == "__main__":
     unittest.main()
