@@ -88,6 +88,12 @@ class Site:
             if doctype == "Namar Mention Thread":
                 assert filters == {"for_user": EMPLOYEE}
                 return list(self.threads)
+            if filters is None:
+                # A sample: names only, in the requested order of change.
+                rows = list(self.documents[doctype].values())
+                if kwargs["order_by"] == "modified asc":
+                    rows.reverse()
+                return [Row(name=row.name) for row in rows[: kwargs["limit_page_length"]]]
             wanted = set(filters["name"][1])
             return [Row({key: row.get(key) for key in fields}) for name, row in self.documents[doctype].items() if name in wanted]
 
@@ -108,7 +114,8 @@ class Site:
         fake.get_hooks = lambda name: {"ToDo": ["hook"]}
         fake.log_error = lambda **kwargs: None
         fake.db = SimpleNamespace(
-            get_value=lambda doctype, filters, field, **kwargs: self._get_value(doctype, filters)
+            get_value=lambda doctype, filters, field, **kwargs: self._get_value(doctype, filters),
+            exists=lambda doctype, name: doctype == "DocType" and name in self.documents,
         )
         self.frappe = fake
 
@@ -320,6 +327,25 @@ class CompareReferenceChecksTestCase(unittest.TestCase):
             report["title_differences"],
             [{"doctype": "Sales Order", "name": "SO-1", "batched": "مؤسسة الباب", "document": "عنوان آخر"}],
         )
+
+    def test_a_sample_of_documents_can_stand_in_for_the_inbox(self):
+        site = Site()
+        site.documents["Sales Order"]["SO-3"] = Row(name="SO-3", owner="x", customer_name="مؤسسة ثالثة")
+        site.denied_by_stub.add("SO-3")
+        site.denied_by_document.add("SO-3")
+
+        result = site.check.compare_reference_checks(EMPLOYEE, doctypes='["Sales Order", "ToDo"]', per_doctype=2)
+        report = result["users"][0]
+
+        self.assertEqual(result["source"], "sample")
+        # One newest and one oldest of each DocType; nobody was mentioned on them.
+        self.assertEqual((report["conversations"], report["documents"], report["readable"]), (0, 3, 2))
+        self.assertEqual(report["difference_count"], 0)
+        self.assertEqual(report["by_doctype"]["Sales Order"], {"references": 2, "readable": 1, "batched": True})
+        self.assertEqual(site.check.compare_reference_checks(EMPLOYEE)["source"], "inbox")
+        for doctypes in ("Unknown DocType", ",".join(f"D{i}" for i in range(13))):
+            with self.subTest(doctypes=doctypes), self.assertRaises(site.frappe.ValidationError):
+                site.check.compare_reference_checks(EMPLOYEE, doctypes=doctypes)
 
     def test_the_users_are_named_and_bounded(self):
         site = Site()
