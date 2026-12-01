@@ -62,7 +62,7 @@ function makePage({ direct = true, names = ["A", "B"], selected = "A" } = {}) {
   page.api = "namar_custom.followups.api";
   page.approval_direct = direct;
   page.state = {
-    source: "approvals", bucket: "all", search: "", search_scope: "all", priority: "",
+    source: "approvals", bucket: "all", search: "", search_scope: "all",
     items: names.map((name) => item(name)), counts: { open: names.length }, total: names.length,
     selected_name: selected ? key(selected) : null, detail: selected ? { ...item(selected), marker: "open detail" } : null,
     has_more: false, next_start: null, page_length: 25, list_status: "ready", detail_status: "ready",
@@ -259,23 +259,39 @@ async function main() {
     assert.equal(page.format_age("not a date"), "");
   }
 
-  // The card shows when the document was last touched; the detail lists the open actions.
+  // The card says since when the document has been in its stage; where the site
+  // does not record that, the last change stands in.
   {
     const page = makePage();
+    const waiting = page.render_queue_item(item("A", { waiting_since: ago(3 * 86400), last_activity: ago(3600) }));
+    assert.match(waiting, new RegExp(`دخل المرحلة ${relative(3, "day")}`));
+    assert.doesNotMatch(waiting, /آخر تحديث/);
     const card = page.render_queue_item(item("A", { last_activity: ago(3 * 86400) }));
     assert.match(card, new RegExp(`آخر تحديث ${relative(3, "day")}`));
     assert.match(card, /Material Request::A/);
-    assert.doesNotMatch(page.render_queue_item(item("A", { last_activity: null })), /آخر تحديث/);
-    page.state.detail = {
+    assert.doesNotMatch(page.render_queue_item(item("A", { last_activity: null })), /آخر تحديث|دخل المرحلة/);
+
+    // A worklist that is not direct only names the actions; the document is opened to take one.
+    const listed = makePage({ direct: false });
+    listed.state.detail = {
       ...item("A", { last_activity: ago(2 * 3600) }), reference_type: "Material Request",
       available_actions: [{ action: "اعتماد" }, { action: "رفض" }, { action: "اعتماد" }, { next_state: "x" }], timeline: [],
     };
+    listed.render_approval_detail();
+    assert.match(listed.$detail.value, new RegExp(`آخر تحديث ${relative(2, "hour")}`));
+    assert.match(listed.$detail.value, /الإجراءات المتاحة لك: اعتماد، رفض</);
+    assert.match(listed.$detail.value, /mf-action-btn is-primary mf-open-approval/);
+    assert.doesNotMatch(listed.$detail.value, /mf-approval-action/);
+    listed.state.detail = { ...item("A"), available_actions: [], creation: "2026-11-30 10:00:00", last_activity: null, timeline: [] };
+    listed.render_approval_detail();
+    assert.doesNotMatch(listed.$detail.value, /الإجراءات المتاحة لك|آخر تحديث/);
+
+    // Direct, but the server offers no action: the document is still one button away.
+    page.state.detail = { ...item("A", { waiting_since: ago(2 * 3600) }), available_actions: [], timeline: [] };
     page.render_approval_detail();
-    assert.match(page.$detail.value, new RegExp(`آخر تحديث ${relative(2, "hour")}`));
-    assert.match(page.$detail.value, /الإجراءات المتاحة لك: اعتماد، رفض</);
-    page.state.detail = { ...item("A"), available_actions: [], creation: "2026-11-30 10:00:00", last_activity: null, timeline: [] };
-    page.render_approval_detail();
-    assert.doesNotMatch(page.$detail.value, /الإجراءات المتاحة لك|آخر تحديث/);
+    assert.match(page.$detail.value, new RegExp(`دخل المرحلة ${relative(2, "hour")}`));
+    assert.match(page.$detail.value, /mf-action-btn is-primary mf-open-approval/);
+    assert.doesNotMatch(page.$detail.value, /mf-approval-action/);
   }
 
   console.log("direct approvals page tests passed");

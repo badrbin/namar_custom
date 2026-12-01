@@ -78,6 +78,8 @@ class FollowupWorklistTestCase(unittest.TestCase):
             {"all": 7, "overdue": 2, "today": 2, "upcoming": 2, "stale": 2, "open": 9, "recent": 4},
         )
         self.assertFalse(result["has_more"])
+        # The page words "stale" with the number of days the server applies.
+        self.assertEqual(result["stale_after_days"], 30)
 
     def test_stale_followups_have_their_own_bucket(self):
         module, _ = worklist_service()

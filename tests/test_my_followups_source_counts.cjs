@@ -59,7 +59,6 @@ function makePage() {
   page.state = {
     source: "mentions",
     bucket: "open",
-    priority: "",
     search_scope: "all",
     counts: { unread: 7 },
   };
@@ -241,7 +240,7 @@ async function main() {
     ["get_followups", "get_my_followups_counts"]
   );
   assert.equal(calls[0].args.page_length, 1);
-  assert.equal(calls[0].args.priority, "");
+  assert.equal("priority" in calls[0].args, false, "the page no longer filters follow-ups by priority");
   assert.deepEqual(calls[1].args, {});
   assert.equal(calls.some(({ method }) => method === "get_mention_detail"), false);
   assert.equal(calls.some(({ method }) => method === "mark_mention_seen"), false);
@@ -308,27 +307,22 @@ async function main() {
 }
 
 {
+  // A follow-up page is never filtered by priority any more, so its open count
+  // is the tab's count and no separate summary is requested.
   const page = makePage();
-  let resolveSummary;
-  let summarySource = "";
-  page.fetch_source_summary = (source) => {
-    summarySource = source;
-    return new Promise((resolve) => {
-      resolveSummary = resolve;
-    });
+  let summaries = 0;
+  page.fetch_source_summary = () => {
+    summaries += 1;
+    return Promise.resolve({ counts: { open: 9 } });
   };
-  page.state.priority = "High";
 
-  const accepted = page.sync_source_count_from_list("followups", { counts: { open: 1 } });
-  const globalSummary = page.source_count_requests.followups;
+  const accepted = page.sync_source_count_from_list("followups", { counts: { open: 4, all: 3, stale: 1 } });
   await Promise.resolve();
 
-  assert.equal(accepted, false);
-  assert.equal(summarySource, "followups");
-  assert.equal(page.source_count_status.followups, "loading");
-  resolveSummary({ counts: { open: 9 } });
-  await globalSummary;
-  assert.equal(page.source_counts.followups, 9);
+  assert.equal(accepted, true);
+  assert.equal(summaries, 0);
+  assert.equal(page.source_counts.followups, 4);
+  assert.equal(page.source_count_status.followups, "ready");
 }
 
 {
@@ -340,9 +334,8 @@ async function main() {
   page.source_counts.followups = 9;
   page.source_count_status.followups = "ready";
   page.source_count_loaded_at.followups = Date.now();
-  page.state.priority = "High";
   page.sync_source_count_from_list("followups", { counts: { open: 1 } });
-  assert.equal(page.source_counts.followups, 9);
+  assert.equal(page.source_counts.followups, 1);
 }
 
 {

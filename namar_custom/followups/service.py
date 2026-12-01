@@ -17,6 +17,7 @@ from namar_custom.followups.logic import (
     MAX_NOTE_LENGTH,
     MAX_REFERENCE_LENGTH,
     MAX_RESULT_LENGTH,
+    STALE_AFTER_DAYS,
     assignment_args,
     classify_followup,
     clean_text,
@@ -565,6 +566,7 @@ def get_followups(
             "search_scope": normalized_search_scope,
             "priority": normalized_priority,
             "today": current_date,
+            "stale_after_days": STALE_AFTER_DAYS,
             "counts": counts,
         }
     )

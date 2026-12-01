@@ -31,8 +31,9 @@ def targets(*items):
     return json.dumps({"version": 1, "targets": list(items)})
 
 
-def state(name, *, hide=0, routing=""):
-    return Row(state=name, custom_followups_hide_from_approvals=hide, custom_followups_routing_targets=routing)
+def state(name, *, hide=0, routing="", doc_status="0"):
+    return Row(state=name, custom_followups_hide_from_approvals=hide, custom_followups_routing_targets=routing,
+               doc_status=doc_status)
 
 
 def transition(source, role, *, self_approval=1, condition="", action="اعتماد", target="Done"):
@@ -423,9 +424,22 @@ class DetailTests(unittest.TestCase):
     def test_detail_lists_the_actions_open_to_the_employee(self):
         detail = self.detail(SUP, "MR-04")
         self.assertEqual(detail["item"]["name"], "Material Request::MR-04")
-        self.assertEqual(detail["available_actions"], [{"action": "اعتماد", "next_state": "Done", "allowed": "Supervisors"}])
+        self.assertEqual(detail["available_actions"], [
+            {"action": "اعتماد", "next_state": "Done", "allowed": "Supervisors", "cancels": False},
+        ])
         self.assertEqual(detail["permitted_roles"], ["Supervisors"])
         self.assertEqual(detail["document"]["name"], "MR-04")
+
+    def test_an_action_that_cancels_the_document_is_marked(self):
+        self.site.workflow["states"].append(state("Cancelled", hide=1, doc_status="2"))
+        self.site.workflow["transitions"].append(
+            transition("Review", "Supervisors", action="Cancel", target="Cancelled")
+        )
+        actions = self.detail(SUP, "MR-04")["available_actions"]
+        self.assertEqual(
+            [(entry["action"], entry["next_state"], entry["cancels"]) for entry in actions],
+            [("اعتماد", "Done", False), ("Cancel", "Cancelled", True)],
+        )
 
     def test_detail_is_refused_when_the_document_is_no_longer_the_employees(self):
         self.refused(SUP, "MR-07")      # hidden stage
