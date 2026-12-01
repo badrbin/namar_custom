@@ -1154,7 +1154,13 @@ class NamarMyFollowups {
 		const converted_to_todo = this.first(detail.converted_to_todo, detail.followup_name);
 		const status = this.mention_status(detail);
 		const closed_via_followup = Boolean(this.number(detail.closed_via_followup));
-		const show_followup_card = closed_via_followup || (
+		const followup = detail.followup && typeof detail.followup === "object" ? detail.followup : null;
+		// A newer message returned the conversation to the queue while its
+		// follow-up is still open; the decision sends it back there.
+		const has_open_followup = status.key === "open" && followup?.status === "Open";
+		const followup_name = this.first(has_open_followup ? followup.name : "", converted_to_todo);
+		const followup_due = followup?.date ? __("الاستحقاق {0}", [this.format_date(followup.date)]) : "";
+		const show_followup_card = closed_via_followup || has_open_followup || (
 			Boolean(converted_to_todo) && status.key === "converted"
 		);
 		const has_actions = can_close || can_reopen || can_convert;
@@ -1208,11 +1214,11 @@ class NamarMyFollowups {
 						<section class="mf-section mf-converted-followup-card">
 							<span class="mf-converted-followup-icon">${this.icon("clipboard", "sm")}</span>
 							<div>
-								<strong>${this.escape(closed_via_followup ? __("أُنجزت عبر متابعة") : __("قيد المتابعة"))}</strong>
-								<span>${this.escape(converted_to_todo || __("سجل المتابعة غير متاح"))}</span>
+								<strong>${this.escape(closed_via_followup ? __("أُنجزت عبر متابعة") : has_open_followup ? __("لها متابعة مفتوحة") : __("قيد المتابعة"))}</strong>
+								<span>${this.escape(this.first(closed_via_followup ? "" : followup_due, followup_name, __("سجل المتابعة غير متاح")))}</span>
 							</div>
-							${converted_to_todo ? `
-								<button type="button" class="mf-link-button mf-open-converted-followup" data-todo-name="${this.escape_attr(converted_to_todo)}">
+							${followup_name ? `
+								<button type="button" class="mf-link-button mf-open-converted-followup" data-todo-name="${this.escape_attr(followup_name)}">
 									${this.icon("external-link", "xs")}
 									<span>${this.escape(__("فتح المتابعة"))}</span>
 								</button>
@@ -1239,7 +1245,7 @@ class NamarMyFollowups {
 								${can_close ? `
 									<button type="button" class="mf-action-btn is-secondary mf-mention-reply-close">
 										${this.icon("tick", "sm")}
-										<span>${this.escape(__("إرسال وإغلاق"))}</span>
+										<span>${this.escape(has_open_followup ? __("إرسال وإرجاع للمتابعة") : __("إرسال وإغلاق"))}</span>
 									</button>
 								` : ""}
 							</div>
@@ -1258,7 +1264,7 @@ class NamarMyFollowups {
 						${can_close ? `
 							<button type="button" class="mf-action-btn is-secondary mf-mention-close">
 								${this.icon("close", "sm")}
-								<span>${this.escape(__("إغلاق الرسالة"))}</span>
+								<span>${this.escape(has_open_followup ? __("إرجاع إلى المتابعة") : __("إغلاق الرسالة"))}</span>
 							</button>
 						` : ""}
 						${can_convert ? `
@@ -1681,7 +1687,9 @@ class NamarMyFollowups {
 				request_id,
 				expected_last_event_key: this.state.detail?.last_event_key,
 			},
-			success_message: close_after_reply ? __("تم إرسال الرد وإغلاق الرسالة") : __("تم إرسال الرد"),
+			success_message: (response) => !close_after_reply ? __("تم إرسال الرد")
+				: this.returned_to_followup(response) ? __("تم إرسال الرد وإرجاع الرسالة إلى المتابعة")
+					: __("تم إرسال الرد وإغلاق الرسالة"),
 			preserve_selection: !close_after_reply,
 		});
 		if (success) this.state.reply_request_id = null;
@@ -1695,8 +1703,14 @@ class NamarMyFollowups {
 				thread_name: this.state.selected_name,
 				expected_last_event_key: this.state.detail?.last_event_key,
 			},
-			success_message: __("تم إغلاق الرسالة"),
+			success_message: (response) => this.returned_to_followup(response)
+				? __("أُعيدت الرسالة إلى المتابعة")
+				: __("تم إغلاق الرسالة"),
 		});
+	}
+
+	returned_to_followup(response) {
+		return String(response?.mention?.status || "") === "Converted";
 	}
 
 	async reopen_mention() {
@@ -1791,8 +1805,11 @@ class NamarMyFollowups {
 	}) {
 		this.set_action_busy(true);
 		try {
-			await this.call(method, args, this.mentions_api);
-			frappe.show_alert({ message: success_message, indicator: "green" });
+			const response = await this.call(method, args, this.mentions_api);
+			frappe.show_alert({
+				message: typeof success_message === "function" ? success_message(response) : success_message,
+				indicator: "green",
+			});
 			if (!preserve_selection) {
 				this.state.selected_name = null;
 				this.selected_by_source.mentions = null;
@@ -2091,6 +2108,7 @@ class NamarMyFollowups {
 				reference_title: this.first(record.reference_title, reference.reference_title, reference.title),
 				reference_route: this.first(record.reference_route, reference.reference_route, reference.route),
 				messages: this.first_array(payload.messages, record.messages),
+				followup: payload.followup || record.followup || null,
 				permissions: payload.permissions || record.permissions || {},
 			};
 		}
