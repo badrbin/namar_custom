@@ -117,3 +117,8 @@ def get_approvals(
 @frappe.whitelist()
 def get_approval_detail(action_name: str):
     return service.get_approval_detail(action_name)
+
+
+@frappe.whitelist(methods=["POST"])
+def apply_approval_action(action_name: str, action: str, expected_state: str):
+    return service.apply_approval_action(action_name, action, expected_state)
