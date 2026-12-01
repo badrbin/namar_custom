@@ -10,3 +10,5 @@ namar_test.patches.v0_0_8.configure_approval_routing
 namar_test.patches.v0_0_9.configure_approval_visibility
 namar_test.patches.v0_0_9.configure_approval_index
 namar_test.patches.v0_0_10.mark_read_mention_notifications
+namar_test.patches.v0_0_10.configure_followup_auto_close
+namar_test.patches.v0_0_10.close_followups_of_finished_documents
