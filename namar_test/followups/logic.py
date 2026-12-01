@@ -4,7 +4,7 @@ import hashlib
 import html
 import json
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Mapping
 
 
@@ -12,7 +12,10 @@ DEFAULT_PAGE_LENGTH = 50
 MAX_PAGE_LENGTH = 100
 MAX_LIMIT_START = 1_000_000
 
-FOLLOWUP_BUCKETS = ("all", "open", "overdue", "today", "upcoming", "recent")
+FOLLOWUP_BUCKETS = ("all", "open", "overdue", "today", "upcoming", "recent", "stale")
+# A follow-up whose date passed this long ago no longer describes current work. It
+# leaves the working list and the "overdue" attention count for a group of its own.
+STALE_AFTER_DAYS = 30
 PRIORITIES = ("High", "Medium", "Low")
 MENTION_BUCKETS = ("open", "unread", "converted", "closed")
 FOLLOWUP_SEARCH_SCOPES = ("all", "document", "doctype", "employee", "content")
@@ -248,12 +251,84 @@ def todo_filters(
 
     filters["status"] = "Open"
     if normalized_bucket == "overdue":
-        filters["date"] = ["<", current_date]
+        filters["date"] = ["between", [oldest_current_date(current_date), day_before(current_date)]]
+    elif normalized_bucket == "stale":
+        filters["date"] = ["<", oldest_current_date(current_date)]
     elif normalized_bucket == "today":
         filters["date"] = current_date
     elif normalized_bucket == "upcoming":
         filters["date"] = [">", current_date]
     return filters
+
+
+def day_before(today: Any) -> str:
+    return (date.fromisoformat(normalize_date(today, "تاريخ اليوم")) - timedelta(days=1)).isoformat()
+
+
+def oldest_current_date(today: Any) -> str:
+    """The earliest due date that still belongs to the working list."""
+
+    current = date.fromisoformat(normalize_date(today, "تاريخ اليوم"))
+    return (current - timedelta(days=STALE_AFTER_DAYS)).isoformat()
+
+
+def followup_group(due_date: Any, today: Any) -> str:
+    """Where an open follow-up stands: today, overdue, upcoming, stale or undated."""
+
+    if not clean_text(due_date):
+        return "undated"
+    due = normalize_date(due_date, "تاريخ الاستحقاق")
+    current_date = normalize_date(today, "تاريخ اليوم")
+    if due == current_date:
+        return "today"
+    if due > current_date:
+        return "upcoming"
+    return "stale" if due < oldest_current_date(current_date) else "overdue"
+
+
+_WORKING_ORDER = {"today": 0, "overdue": 1, "upcoming": 2, "undated": 3}
+
+
+def open_followup_counts(rows: list[Mapping[str, Any]], today: Any) -> dict[str, int]:
+    counts = {"all": 0, "overdue": 0, "today": 0, "upcoming": 0, "stale": 0, "open": len(rows)}
+    for row in rows:
+        group = followup_group(row.get("date"), today)
+        if group == "stale":
+            counts["stale"] += 1
+            continue
+        counts["all"] += 1
+        if group in counts:
+            counts[group] += 1
+    return counts
+
+
+def order_open_followups(rows: list[Any], bucket: Any, today: Any) -> list[Any]:
+    """The open follow-ups of one bucket, the most pressing first.
+
+    The working list ("all") starts with what is due today, then what became
+    overdue most recently, then what comes next. Stale follow-ups appear only in
+    their own bucket.
+    """
+
+    normalized_bucket = normalize_bucket(bucket)
+    if normalized_bucket == "recent":
+        raise ValueError("تبويب المتابعات غير صحيح")
+
+    def modified(row) -> str:
+        return clean_text(row.get("modified"))
+
+    grouped: dict[str, list[Any]] = {"today": [], "overdue": [], "upcoming": [], "stale": [], "undated": []}
+    # Stable sorts: newest change first inside equal dates.
+    for row in sorted(rows, key=modified, reverse=True):
+        grouped[followup_group(row.get("date"), today)].append(row)
+    grouped["overdue"].sort(key=lambda row: clean_text(row.get("date")), reverse=True)
+    grouped["stale"].sort(key=lambda row: clean_text(row.get("date")), reverse=True)
+    grouped["upcoming"].sort(key=lambda row: clean_text(row.get("date")))
+
+    if normalized_bucket in ("overdue", "today", "upcoming", "stale"):
+        return grouped[normalized_bucket]
+    groups = [*_WORKING_ORDER, "stale"] if normalized_bucket == "open" else list(_WORKING_ORDER)
+    return [row for group in groups for row in grouped[group]]
 
 
 def classify_followup(status: Any, due_date: Any, today: Any) -> str:
