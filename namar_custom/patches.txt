@@ -8,5 +8,6 @@ namar_custom.patches.v0_0_7.purge_deleted_reference_followups
 namar_custom.patches.v0_0_8.configure_approval_routing
 namar_custom.patches.v0_0_9.configure_approval_index
 namar_custom.patches.v0_0_10.mark_read_mention_notifications
+namar_custom.patches.v0_0_10.set_followup_requesters
 namar_custom.patches.v0_0_10.configure_followup_auto_close
 namar_custom.patches.v0_0_10.close_followups_of_finished_documents
