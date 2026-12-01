@@ -4,6 +4,8 @@ Two questions need another employee's identity. For a System Manager it answers:
 
 * ``compare_reference_checks``: does the batched read check of the inbox keep exactly
   the conversations that the document-by-document check keeps, and the same titles?
+  With ``doctypes`` it answers the same for a sample of documents of those DocTypes,
+  whether or not anybody was mentioned on them.
 * ``run_as``: what does one of the page's own API methods do for a named employee?
 
 ``run_patch`` runs one of this release's one-time patches again, on data prepared
@@ -42,6 +44,8 @@ MAX_USERS = 12
 MAX_REFERENCES = 5000
 MAX_TITLE_SAMPLE = 500
 MAX_REPORTED = 50
+MAX_SAMPLE_DOCTYPES = 12
+MAX_PER_DOCTYPE = 1000
 
 
 def _guard() -> None:
@@ -86,20 +90,39 @@ def _document_title(doctype: str, name: str) -> str:
     return plain_text(document.get(title_field), 500) or name
 
 
-def compare_user(user: str, title_sample: int = 100) -> dict[str, Any]:
-    """Both read checks on every document of one employee's inbox."""
+def sample_references(doctypes: list[str], per_doctype: int) -> list[tuple[str, str]]:
+    """The most recently and the least recently changed documents of each DocType."""
 
-    rows = frappe.get_all(
-        THREAD_DOCTYPE,
-        filters={"for_user": user},
-        fields=["reference_doctype", "reference_name"],
-        limit_page_length=MAX_REFERENCES,
-    )
-    references = list(
-        dict.fromkeys(
-            (clean_text(row.get("reference_doctype")), clean_text(row.get("reference_name"))) for row in rows
+    half = max(1, per_doctype // 2)
+    references: list[tuple[str, str]] = []
+    for doctype in doctypes:
+        names: dict[str, None] = {}
+        for order in ("modified desc", "modified asc"):
+            for row in frappe.get_all(doctype, fields=["name"], order_by=order, limit_page_length=half):
+                names[str(row.get("name"))] = None
+        references.extend((doctype, name) for name in names)
+    return references
+
+
+def compare_user(
+    user: str, title_sample: int = 100, references: list[tuple[str, str]] | None = None
+) -> dict[str, Any]:
+    """Both read checks on every document of one employee's inbox, or on a given sample."""
+
+    rows = []
+    if references is None:
+        rows = frappe.get_all(
+            THREAD_DOCTYPE,
+            filters={"for_user": user},
+            fields=["reference_doctype", "reference_name"],
+            limit_page_length=MAX_REFERENCES,
         )
-    )
+        references = list(
+            dict.fromkeys(
+                (clean_text(row.get("reference_doctype")), clean_text(row.get("reference_name")))
+                for row in rows
+            )
+        )
 
     started = time.monotonic()
     batch = ReferenceBatch(frappe, user)
@@ -160,15 +183,44 @@ def compare_user(user: str, title_sample: int = 100) -> dict[str, Any]:
     }
 
 
+def _sample_doctypes(doctypes: Any) -> list[str]:
+    try:
+        requested = (
+            json.loads(doctypes) if str(doctypes or "").strip().startswith("[") else str(doctypes or "").split(",")
+        )
+    except ValueError:
+        requested = []
+    names = list(dict.fromkeys(clean_text(name, MAX_REFERENCE_LENGTH) for name in requested if clean_text(name)))
+    if len(names) > MAX_SAMPLE_DOCTYPES or any(not frappe.db.exists("DocType", name) for name in names):
+        frappe.throw(f"حدد حتى {MAX_SAMPLE_DOCTYPES} نوع مستند موجود.", frappe.ValidationError)
+    return names
+
+
 @frappe.whitelist()
-def compare_reference_checks(users: str, title_sample: int | str = 100):
+def compare_reference_checks(
+    users: str,
+    title_sample: int | str = 100,
+    doctypes: str | None = None,
+    per_doctype: int | str = 200,
+):
     _guard()
     targets = _employees(users)
     try:
         sample = max(0, min(int(title_sample), MAX_TITLE_SAMPLE))
     except (TypeError, ValueError):
         sample = 100
-    return {"users": [compare_user(user, sample) for user in targets]}
+    names = _sample_doctypes(doctypes)
+    references = None
+    if names:
+        try:
+            size = max(2, min(int(per_doctype), MAX_PER_DOCTYPE))
+        except (TypeError, ValueError):
+            size = 200
+        references = sample_references(names, size)
+    return {
+        "source": "sample" if names else "inbox",
+        "users": [compare_user(user, sample, references) for user in targets],
+    }
 
 
 def _api_function(method: Any):
