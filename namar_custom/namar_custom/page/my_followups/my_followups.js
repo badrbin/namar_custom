@@ -54,6 +54,7 @@ class NamarMyFollowups {
 		this.applied_seen_events = new Set();
 		this.approval_refresh_timer = null;
 		this.approval_retry_attempt = 0;
+		this.approval_direct = false;
 		this.build();
 		this.bind_events();
 		this.bind_approval_updates();
@@ -232,10 +233,33 @@ class NamarMyFollowups {
 			args.priority = "";
 			return this.call("get_followups", args);
 		}
-		return this.call("get_my_followups_counts", {}).then((response) => ({
-			status: response?.approval_status ?? "ready",
-			counts: { open: response?.counts?.approvals },
-		}));
+		return this.call("get_my_followups_counts", {}).then((response) => {
+			this.set_approval_mode(response?.approval_mode);
+			return {
+				status: response?.approval_status ?? "ready",
+				counts: { open: response?.counts?.approvals },
+			};
+		});
+	}
+
+	set_approval_mode(mode) {
+		// A direct worklist is read straight from the documents: there is no
+		// rebuild to wait for, so a refresh keeps the list the employee is reading.
+		this.approval_direct = mode === "direct";
+	}
+
+	refresh_direct_approvals_on_return() {
+		// Documents are approved in another tab; coming back refreshes in place.
+		if (
+			!this.approval_direct
+			|| this.state.source !== "approvals"
+			|| this.state.list_status !== "ready"
+			|| this.state.action_busy
+			|| this.state.loading_more
+			|| !this.approval_page_is_visible()
+			|| Date.now() - this.last_loaded_at < 5000
+		) return;
+		this.load_list({ preserve_selection: true });
 	}
 
 	open_count_from_response(response) {
@@ -268,7 +292,9 @@ class NamarMyFollowups {
 			$(document).trigger("namar:my-followups:count-changed", [{
 				source,
 				count: this.source_counts[source],
-				...(source === "approvals" ? { approval_status: "ready" } : {}),
+				...(source === "approvals"
+					? { approval_status: "ready", ...(this.approval_direct ? { approval_mode: "direct" } : {}) }
+					: {}),
 				force: Boolean(this.state.action_busy),
 			}]);
 		}
@@ -344,12 +370,18 @@ class NamarMyFollowups {
 
 	bind_approval_updates() {
 		if (!frappe.realtime?.on) return;
-		this.approval_update_handler = () => this.invalidate_approval_data("updating");
+		this.approval_update_handler = () => {
+			// The projection broadcasts every source change. A direct worklist has
+			// nothing to rebuild, so what is on screen stays.
+			if (this.approval_direct) return;
+			this.invalidate_approval_data("updating");
+		};
 		frappe.realtime.on("namar_approvals_changed", this.approval_update_handler);
 		// The Desk page is retained between routes. Refresh only when visible;
 		// no private records or counts are persisted in browser storage.
 		$(document).on("visibilitychange.namarMyFollowupsPage", () => {
 			if (this.source_count_status.approvals === "updating") this.schedule_approval_refresh();
+			else this.refresh_direct_approvals_on_return();
 		});
 	}
 
@@ -590,6 +622,10 @@ class NamarMyFollowups {
 		const previous_selection = preserve_selection ? this.state.selected_name : null;
 		const keep_mobile_detail = preserve_selection && this.state.mobile_detail;
 		const limit_start = append ? this.state.next_start ?? this.state.items.length : 0;
+		// A direct worklist is refreshed in place: the list and the open detail
+		// stay on screen until the new page arrives.
+		const quiet = source === "approvals" && this.approval_direct && preserve_selection && !append
+			&& this.state.list_status === "ready";
 		if (source === "approvals") {
 			window.clearTimeout(this.approval_refresh_timer);
 			this.approval_refresh_timer = null;
@@ -598,7 +634,7 @@ class NamarMyFollowups {
 		if (append) {
 			this.state.loading_more = true;
 			this.render_pagination();
-		} else {
+		} else if (!quiet) {
 			if (source === "approvals") {
 				this.source_counts.approvals = null;
 				this.state.items = [];
@@ -628,7 +664,9 @@ class NamarMyFollowups {
 				search: this.state.search,
 				search_scope: this.state.search_scope,
 				limit_start,
-				page_length: this.state.page_length,
+				page_length: quiet
+					? Math.min(100, Math.max(this.state.page_length, this.state.items.length))
+					: this.state.page_length,
 			};
 			let method = "get_approvals";
 			let api = this.api;
@@ -645,6 +683,7 @@ class NamarMyFollowups {
 			const response = await this.call(method, args, api);
 			if (sequence !== this.list_sequence) return;
 			if (source === "approvals") {
+				this.set_approval_mode(response?.mode);
 				const status = this.approval_response_status(response);
 				if (status !== "ready") {
 					this.invalidate_approval_data(status, { invalidate_requests: false });
@@ -675,6 +714,15 @@ class NamarMyFollowups {
 			}
 			this.render_filters();
 			this.render_list();
+			if (
+				quiet
+				&& previous_selection
+				&& this.state.detail
+				&& this.state.items.some((item) => this.item_key(item) === String(previous_selection))
+			) {
+				// The open document is still waiting; only the list was refreshed.
+				return;
+			}
 
 			let selection = this.state.source === "mentions" && this.pending_thread
 				? this.pending_thread
@@ -961,6 +1009,7 @@ class NamarMyFollowups {
 		const is_active = String(name) === String(this.state.selected_name);
 		const type_icon = this.state.source === "approvals" ? "review" : this.reference_icon(item);
 		const requester_label = this.state.source === "approvals" ? __("مخصص إلى:") : __("طلب بواسطة:");
+		const last_activity = this.state.source === "approvals" ? this.format_age(item.last_activity) : "";
 
 		return `
 			<article class="mf-queue-item ${is_active ? "is-active" : ""}" data-name="${this.escape_attr(name)}"
@@ -971,6 +1020,7 @@ class NamarMyFollowups {
 					${reference_name || display_party ? `<p class="mf-reference-line">${this.join_meta([reference_name, display_party])}</p>` : ""}
 					${due.label ? `<p class="mf-due-line is-${due.tone}"><span class="mf-due-dot" aria-hidden="true"></span>${this.escape(due.label)}</p>` : ""}
 					${role ? `<p class="mf-role-line">${this.escape(role)}</p>` : ""}
+					${last_activity ? `<p class="mf-role-line">${this.escape(__("آخر تحديث {0}", [last_activity]))}</p>` : ""}
 					${requester ? `
 						<div class="mf-requester">
 							${this.avatar(item, requester)}
@@ -1465,6 +1515,10 @@ class NamarMyFollowups {
 		const approver = this.first(detail.user_name, this.user_display(detail.user));
 		const summary = this.first(detail.summary, detail.description, detail.message, detail.workflow_state);
 		const timeline = this.first_array(detail.timeline, detail.activities, detail.activity);
+		const last_activity = this.format_age(detail.last_activity);
+		const actions = [...new Set(
+			this.first_array(detail.available_actions).map((entry) => this.first(entry?.action)).filter(Boolean)
+		)];
 
 		this.$detail.html(`
 			<div class="mf-detail-layout is-approval">
@@ -1487,7 +1541,9 @@ class NamarMyFollowups {
 						<div class="mf-detail-meta">
 							<span>${this.icon("review", "xs")}${this.escape(__("موافقة مطلوبة"))}</span>
 							${approver ? `<span>${this.icon("assign", "xs")}${this.escape(__("مخصص إلى"))} ${this.escape(approver)}</span>` : ""}
-							${detail.creation ? `<span>${this.icon("calendar", "xs")}${this.escape(this.format_datetime(detail.creation))}</span>` : ""}
+							${last_activity
+								? `<span>${this.icon("calendar", "xs")}${this.escape(__("آخر تحديث {0}", [last_activity]))}</span>`
+								: detail.creation ? `<span>${this.icon("calendar", "xs")}${this.escape(this.format_datetime(detail.creation))}</span>` : ""}
 						</div>
 						${this.approval_routing_notice(detail)}
 					</section>
@@ -1495,6 +1551,7 @@ class NamarMyFollowups {
 					<section class="mf-section">
 						<h3>${this.escape(__("المطلوب للمراجعة"))}</h3>
 						<div class="mf-required-box">${this.escape(this.plain_text(summary || __("افتح المستند لمراجعة تفاصيل الموافقة.")))}</div>
+						${actions.length ? `<p class="mf-role-line">${this.escape(__("الإجراءات المتاحة لك: {0}", [actions.join("، ")]))}</p>` : ""}
 					</section>
 
 					${timeline.length ? `
@@ -2430,6 +2487,36 @@ class NamarMyFollowups {
 		}
 		try {
 			return new Intl.RelativeTimeFormat("ar", { numeric: "auto" }).format(amount, unit);
+		} catch (error) {
+			return this.format_timeline_date(value);
+		}
+	}
+
+	format_age(value) {
+		// How long ago, for worklists: minutes and hours first, then days, months, years.
+		const parsed = value ? this.parse_date(value) : null;
+		if (!parsed) return "";
+		const seconds = Math.max(0, Math.round((Date.now() - parsed.getTime()) / 1000));
+		let amount;
+		let unit;
+		if (seconds < 3600) {
+			amount = Math.max(1, Math.round(seconds / 60));
+			unit = "minute";
+		} else if (seconds < 86400) {
+			amount = Math.round(seconds / 3600);
+			unit = "hour";
+		} else if (seconds < 86400 * 60) {
+			amount = Math.round(seconds / 86400);
+			unit = "day";
+		} else if (seconds < 86400 * 365) {
+			amount = Math.round(seconds / (86400 * 30));
+			unit = "month";
+		} else {
+			amount = Math.round(seconds / (86400 * 365));
+			unit = "year";
+		}
+		try {
+			return new Intl.RelativeTimeFormat("ar-u-nu-latn", { numeric: "always" }).format(-amount, unit);
 		} catch (error) {
 			return this.format_timeline_date(value);
 		}
