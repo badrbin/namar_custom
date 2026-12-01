@@ -434,6 +434,7 @@ class ApprovalCountsTestCase(unittest.TestCase):
             [
                 ["ToDo", "assigned_by", "like", "%خالد%"],
                 ["ToDo", "assigned_by_full_name", "like", "%خالد%"],
+                ["ToDo", "sender", "like", "%خالد%"],
             ],
         )
         self.assertEqual(
@@ -487,7 +488,8 @@ class ApprovalCountsTestCase(unittest.TestCase):
             {
                 "allocated_to": "employee@example.com",
                 "status": "Open",
-                "date": ["<", "2026-08-19"],
+                # The attention count leaves out follow-ups overdue for more than 30 days.
+                "date": ["between", ["2026-07-20", "2026-08-18"]],
             },
         )
         self.assertEqual(options["limit_page_length"], 1)
