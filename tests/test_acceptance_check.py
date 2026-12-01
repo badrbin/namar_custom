@@ -151,8 +151,12 @@ class Site:
             "namar_test.other": other,
         }
 
+        self.patches_run = []
+
         def get_attr(path):
             module_name, _, function_name = path.rpartition(".")
+            if module_name.startswith("namar_test.patches.v0_0_10."):
+                return lambda: self.patches_run.append(module_name.rsplit(".", 1)[1])
             return getattr(self.api[module_name], function_name)
 
         fake.get_attr = get_attr
@@ -238,6 +242,26 @@ class RunAsTestCase(unittest.TestCase):
         with self.assertRaises(site.frappe.ValidationError):
             site.check.run_as(EMPLOYEE, "namar_test.followups.api.get_followups", '["stale"]')
         self.assertEqual(site.user_switches, [])
+
+
+class RunPatchTestCase(unittest.TestCase):
+    def test_runs_only_the_one_time_patches_of_this_release(self):
+        site = Site()
+
+        self.assertEqual(
+            site.check.run_patch("set_followup_requesters"), {"patch": "set_followup_requesters", "ran": True}
+        )
+        self.assertEqual(site.patches_run, ["set_followup_requesters"])
+        for name in ("configure_approval_index", "../v0_0_9/configure_approval_index", "", "execute"):
+            with self.subTest(name=name), self.assertRaises(site.frappe.ValidationError):
+                site.check.run_patch(name)
+        self.assertEqual(site.patches_run, ["set_followup_requesters"])
+
+    def test_is_guarded_like_the_rest(self):
+        for site in (Site(enabled=False), Site(system_manager=False)):
+            with self.assertRaises(site.frappe.PermissionError):
+                site.check.run_patch("set_followup_requesters")
+            self.assertEqual(site.patches_run, [])
 
 
 class CompareReferenceChecksTestCase(unittest.TestCase):

@@ -6,8 +6,11 @@ Two questions need another employee's identity. For a System Manager it answers:
   the conversations that the document-by-document check keeps, and the same titles?
 * ``run_as``: what does one of the page's own API methods do for a named employee?
 
-Both are inert unless ``followup_acceptance_check_enabled`` is set in the site
-configuration, and both are restricted to System Managers. ``run_as`` reaches only
+``run_patch`` runs one of this release's one-time patches again, on data prepared
+for it; each of them is written to be repeated safely.
+
+All are inert unless ``followup_acceptance_check_enabled`` is set in the site
+configuration, and all are restricted to System Managers. ``run_as`` reaches only
 the whitelisted methods of this page's two API modules. The module is not part of
 the production transfer.
 """
@@ -28,6 +31,13 @@ from namar_test.followups.reference_batch import ReferenceBatch
 CONFIG_KEY = "followup_acceptance_check_enabled"
 THREAD_DOCTYPE = "Namar Mention Thread"
 API_MODULES = ("namar_test.followups.api", "namar_test.mentions.api")
+PATCH_PACKAGE = "namar_test.patches.v0_0_10"
+PATCHES = (
+    "mark_read_mention_notifications",
+    "set_followup_requesters",
+    "configure_followup_auto_close",
+    "close_followups_of_finished_documents",
+)
 MAX_USERS = 12
 MAX_REFERENCES = 5000
 MAX_TITLE_SAMPLE = 500
@@ -188,3 +198,15 @@ def run_as(user: str, method: str, args: str | dict | None = None):
         return {"user": employee, "method": clean_text(method), "result": function(**arguments)}
     finally:
         frappe.set_user(caller)
+
+
+@frappe.whitelist(methods=["POST"])
+def run_patch(name: str):
+    """Run one of this release's one-time patches again."""
+
+    _guard()
+    patch = clean_text(name)
+    if patch not in PATCHES:
+        frappe.throw("هذا ليس من patches هذا الإصدار.", frappe.ValidationError)
+    frappe.get_attr(f"{PATCH_PACKAGE}.{patch}.execute")()
+    return {"patch": patch, "ran": True}
