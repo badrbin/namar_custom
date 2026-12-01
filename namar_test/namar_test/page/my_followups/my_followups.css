@@ -35,6 +35,8 @@
 	margin: 0 auto;
 	max-width: 1440px;
 	padding: 6px 14px 18px;
+	/* Desk hands down text-align: left when the interface language is English. */
+	text-align: right;
 }
 
 .mf-page,
@@ -1221,6 +1223,11 @@
 	transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
+/* Frappe gives every icon auto side margins, which push the label off centre. */
+.mf-action-btn .icon {
+	margin: 0;
+}
+
 .mf-action-btn.is-secondary {
 	background: var(--mf-surface);
 	border: 1px solid var(--mf-border);
@@ -1238,6 +1245,7 @@
 }
 
 .mf-action-btn.is-primary .icon {
+	--icon-stroke: currentColor;
 	color: #ffffff;
 	stroke: currentColor;
 }
