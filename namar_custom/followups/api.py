@@ -66,6 +66,15 @@ def close_stale_followups():
     return service.close_stale_followups()
 
 
+@frappe.whitelist()
+def preview_followup_auto_close():
+    """System Manager only, read-only: follow-ups an automatic closure would close now."""
+
+    from namar_custom.followups import auto_close
+
+    return auto_close.preview_backlog()
+
+
 @frappe.whitelist(methods=["POST"])
 def add_followup_note(todo_name: str, note: str):
     return service.add_followup_note(todo_name, note)

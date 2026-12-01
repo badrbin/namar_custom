@@ -68,9 +68,15 @@ doc_events = {
         "validate": ["namar_custom.followups.approval_routing_settings.validate_workflow_approval_routing"],
     },
     "*": {
-        "on_change": ["namar_custom.followups.approval_index.on_document_change"],
+        "on_change": [
+            "namar_custom.followups.approval_index.on_document_change",
+            "namar_custom.followups.auto_close.close_on_completion",
+        ],
         "on_update_after_submit": ["namar_custom.followups.approval_index.on_document_change"],
-        "on_cancel": ["namar_custom.followups.approval_index.on_document_change"],
+        "on_cancel": [
+            "namar_custom.followups.approval_index.on_document_change",
+            "namar_custom.followups.auto_close.close_on_cancel",
+        ],
         "after_rename": ["namar_custom.followups.approval_index.on_document_rename"],
         "after_delete": [
             "namar_custom.mentions.reference_cleanup.cleanup_deleted_reference",
