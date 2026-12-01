@@ -98,6 +98,14 @@ function makePage({ direct = true, names = ["A", "B", "C"], selected = "B", acti
   assert.match(html, /class="mf-link-button mf-open-approval">[\s\S]*فتح المستند/, "the document stays one tap away");
   assert.doesNotMatch(html, /فتح للمراجعة|الإجراءات المتاحة لك/);
   assert.match(html, /دخل المرحلة/);
+  // The stage is the title; a box that would only repeat it is left out.
+  assert.match(html, /<h2>اعتماد التوريد<\/h2>/);
+  assert.doesNotMatch(html, /المطلوب للمراجعة|mf-required-box/);
+  assert.match(html, /mf-reference-summary is-split[\s\S]*<strong>B<\/strong>[\s\S]*class="mf-reference-title">مؤسسة الباب</);
+  const described = makePage();
+  described.state.detail.summary = "راجع المقاسات قبل الاعتماد";
+  described.render_approval_detail();
+  assert.match(described.html, /المطلوب للمراجعة[\s\S]*class="mf-required-box">راجع المقاسات قبل الاعتماد</);
 
   // A single way forward is the primary button.
   const single = makePage({ actions: [ACTIONS[0], ACTIONS[1]] });

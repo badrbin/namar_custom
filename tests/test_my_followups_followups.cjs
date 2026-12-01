@@ -26,6 +26,7 @@ function wrap(elements) {
     removeClass: (name) => { list.forEach((element) => { element.classes[name] = false; }); return api; },
     attr: (name, value) => { list.forEach((element) => { element.attributes[name] = value; }); return api; },
     on: (name, handler) => { list.forEach((element) => { element.handlers[name] = handler; }); return api; },
+    remove: () => { list.forEach((element) => { element.removed = true; }); return api; },
     text: (value) => { list.forEach((element) => { element.text = value; }); return api; },
     trigger: () => api,
   };
@@ -326,6 +327,18 @@ function detailPage(extra = {}, permissions = {}) {
   assert.deepEqual([...order].sort((a, b) => a - b), order, "the footer reads right to left: done, done and next, reschedule");
   assert.match(html, /mf-detail-actions is-followup/);
   assert.doesNotMatch(html, /طلب بواسطة|mf-detail-requester/, "an own follow-up names nobody");
+  assert.ok(html.indexOf("mf-result-section") < html.indexOf("mf-timeline-section"), "ready replies come before the history");
+  // The header names the request by its number first, and its state in Arabic.
+  assert.match(html, /mf-reference-summary is-split/);
+  assert.match(html, /<strong>MREQ-TODO-1<\/strong>[\s\S]*class="mf-reference-title">مؤسسة الباب</);
+  assert.match(html, /class="mf-status-pill is-today">اليوم</);
+  assert.doesNotMatch(html, />Open</);
+  const page = makePage();
+  const state = (status, tone, is_overdue = false) => page.followup_state_label({ status }, { tone, is_overdue });
+  assert.deepEqual(
+    [state("Open", "overdue", true), state("Open", "today"), state("Open", "upcoming"), state("Open", "neutral"), state("Closed", "today"), state("Cancelled", "today"), state("", "today")],
+    ["متأخرة", "اليوم", "قادمة", "مفتوحة", "مغلقة", "ملغاة", "اليوم"]
+  );
 
   const asked = detailPage({ requested_by: "khaled@example.com", requested_by_full_name: "خالد" });
   assert.match(asked.$detail.value, /class="mf-detail-requester">.*طلب بواسطة خالد</);
@@ -564,6 +577,12 @@ async function confirming() {
   answer = page.confirm_dialog({ title: "عنوان", message: "", confirm_label: "نفّذ" });
   dialogs.at(-1).hide();
   assert.equal(await answer, false);
+
+  // A dialog is built for one use: once it has finished closing it is taken out of the page.
+  const closed = dialogs.at(-1);
+  assert.equal(closed.wrapper.removed, undefined);
+  closed.wrapper.handlers["hidden.bs.modal"]();
+  assert.equal(closed.wrapper.removed, true);
 }
 
 // --- styles the layout relies on ---------------------------------------------
@@ -572,6 +591,9 @@ async function confirming() {
   assert.match(css, /\.mf-filter-bar\.has-stale \{\s*grid-template-columns: repeat\(5,/);
   assert.match(css, /\n\.mf-queue-item \{[^}]*min-height: 0;/, "a card is as tall as its content");
   assert.match(css, /\.mf-detail-actions\.is-followup \.mf-complete \{\s*grid-column: 1 \/ -1;\s*grid-row: 1;/);
+  // On a phone the footer is two columns; the three-column rule must not win there.
+  const phone = css.slice(css.indexOf("@media (max-width: 620px)"));
+  assert.match(phone, /\.mf-detail-actions\.is-followup \{\s*grid-template-columns: 1fr 1fr;/);
   assert.match(css, /\.mf-rtl-dialog \.mf-date-chip\.is-active \{/);
   assert.match(css, /\.mf-result-chip\.is-active \{/);
   // Dialogs are outside the page: they must not rely on the page's own variables.
