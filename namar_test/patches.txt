@@ -9,3 +9,4 @@ namar_test.patches.v0_0_7.purge_deleted_reference_followups
 namar_test.patches.v0_0_8.configure_approval_routing
 namar_test.patches.v0_0_9.configure_approval_visibility
 namar_test.patches.v0_0_9.configure_approval_index
+namar_test.patches.v0_0_10.mark_read_mention_notifications
