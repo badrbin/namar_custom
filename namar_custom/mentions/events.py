@@ -201,6 +201,11 @@ def _todo_before_change(todo: Any) -> Any | None:
         return None
 
 
+def _todo_was_reopened(previous_todo: Any | None) -> bool:
+    previous_status = clean_text(_value(previous_todo, "status"), 20) if previous_todo else ""
+    return bool(previous_status) and previous_status != "Open"
+
+
 def _linked_thread_names(todo_name: str) -> list[str]:
     return list(
         frappe.db.get_values(
@@ -332,8 +337,10 @@ def sync_linked_mentions_on_todo_change(todo: Any, method: str | None = None) ->
             thread.closed_via_followup = 0
             thread.save(ignore_permissions=True)
         elif status == "Open" and (
-            thread.status == "Open"
-            or (thread.status == "Closed" and _closed_via_followup(thread))
+            (thread.status == "Closed" and _closed_via_followup(thread))
+            # An open thread may be waiting for a decision on a newer message
+            # while this follow-up is open; rescheduling it must not decide that.
+            or (thread.status == "Open" and _todo_was_reopened(previous_todo))
         ):
             _append_todo_state_event(
                 thread,
@@ -435,7 +442,17 @@ def transfer_linked_mentions_to_next_todo(current_todo: Any, next_todo: Any) -> 
     transferred = 0
     for thread_name in _linked_thread_names(current_name):
         thread = _locked_thread(thread_name)
-        if thread.status != "Converted" or not _todo_matches_thread(current_todo, thread):
+        if not _todo_matches_thread(current_todo, thread):
+            continue
+        if thread.status == "Open":
+            # A newer message still needs a decision; it stays in the queue and
+            # now points at the follow-up that continues.
+            thread.converted_to_todo = next_name
+            thread.converted_at = now_datetime()
+            thread.converted_by = actor
+            thread.save(ignore_permissions=True)
+            continue
+        if thread.status != "Converted":
             continue
         _append_todo_state_event(
             thread,
@@ -563,7 +580,9 @@ def process_mention_event(
         thread.closed_at = None
         thread.closed_by = None
         thread.closed_via_followup = 0
-    elif thread.status == "Converted" and not _linked_todo_is_open(thread):
+    elif thread.status == "Converted":
+        # A new message waits for a decision even while its follow-up stays open.
+        # The link is kept so that the decision can return it to that follow-up.
         thread.status = "Open"
         thread.closed_at = None
         thread.closed_by = None

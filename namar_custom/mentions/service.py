@@ -229,13 +229,48 @@ def _get_thread_events(thread) -> list[Any]:
     )
 
 
-def _thread_permissions(thread) -> dict[str, bool]:
+def _followup_summary(thread) -> dict[str, Any] | None:
+    """The follow-up the employee keeps on this document, if any.
+
+    A conversation waiting for a decision can still have its follow-up open: a
+    newer message returned it to the queue. The decision then goes back to that
+    follow-up instead of creating another one.
+    """
+
+    if thread.status == "Closed":
+        return None
+    if thread.status == "Converted":
+        if not thread.converted_to_todo:
+            return None
+        row = frappe.db.get_value(
+            "ToDo", thread.converted_to_todo, ["name", "status", "date"], as_dict=True
+        )
+        return {"name": row.name, "status": row.status, "date": row.date} if row else None
+
+    rows = frappe.db.get_values(
+        "ToDo",
+        {
+            "reference_type": thread.reference_doctype,
+            "reference_name": thread.reference_name,
+            "allocated_to": thread.for_user,
+            "status": "Open",
+        },
+        ["name", "status", "date"],
+        as_dict=True,
+        order_by="creation desc",
+    ) or []
+    row = next((row for row in rows if row.name == thread.converted_to_todo), rows[0] if rows else None)
+    return {"name": row.name, "status": row.status, "date": row.date} if row else None
+
+
+def _thread_permissions(thread, followup: dict[str, Any] | None = None) -> dict[str, bool]:
     is_closed = thread.status == "Closed"
+    has_open_followup = bool(followup and followup.get("status") == "Open")
     return {
         "can_reply": not is_closed,
         "can_close": thread.status == "Open",
         "can_reopen": is_closed,
-        "can_convert": thread.status == "Open",
+        "can_convert": thread.status == "Open" and not has_open_followup,
     }
 
 
@@ -390,11 +425,13 @@ def get_mention_detail(thread_name: str) -> dict[str, Any]:
         for event in _get_thread_events(thread)
         if event.event_type in {"Mention", "Reply"}
     ]
+    followup = _followup_summary(thread)
     return {
         "mention": _serialize_thread(thread),
         "reference": followup_service._reference_summary(reference_doc),  # noqa: SLF001
         "messages": messages,
-        "permissions": _thread_permissions(thread),
+        "followup": followup,
+        "permissions": _thread_permissions(thread, followup),
     }
 
 
@@ -535,7 +572,7 @@ def _append_state_event(thread, event_type: str, content: str):
     )
 
 
-def _close_in_memory(thread, expected_event_key: str) -> bool:
+def _close_in_memory(thread, expected_event_key: str, open_todo=None) -> bool:
     if thread.status == "Closed":
         return False
     if thread.status == "Converted":
@@ -544,6 +581,24 @@ def _close_in_memory(thread, expected_event_key: str) -> bool:
             frappe.ValidationError,
         )
     user = _assert_authenticated()
+    if open_todo:
+        # The document is still being followed up: the message is dealt with and
+        # returns to that follow-up instead of leaving the employee's sight.
+        _append_state_event(
+            thread,
+            "Converted",
+            f"روجعت الرسالة وبقيت في المتابعة {open_todo.name}",
+        )
+        thread.status = "Converted"
+        if thread.converted_to_todo != open_todo.name:
+            thread.converted_to_todo = open_todo.name
+            thread.converted_at = now_datetime()
+            thread.converted_by = user
+        thread.closed_at = None
+        thread.closed_by = None
+        thread.closed_via_followup = 0
+        thread.last_seen_event_key = expected_event_key
+        return True
     _append_state_event(thread, "Closed", "أُغلقت الإشارة")
     thread.status = "Closed"
     thread.closed_at = now_datetime()
@@ -719,7 +774,10 @@ def _reply(
     )
 
     with _savepoint("mention_reply"):
+        # ToDo before Thread, as in conversion: one global lock order.
+        locked_todos = _lock_open_todos(_get_owned_thread(thread_name)) if close_after else []
         thread = _get_owned_thread(thread_name, for_update=True)
+        open_todo = _open_followup_from(thread, locked_todos)
         reference_doc = _get_reference_doc(thread)
         expected_event_key = _assert_expected_event(thread, expected_last_event_key)
         reply_text, reply_markup, explicit_users = _normalize_reply_markup(
@@ -756,7 +814,7 @@ def _reply(
                     frappe.ValidationError,
                 )
             reply_event = existing
-            if close_after and _close_in_memory(thread, expected_event_key):
+            if close_after and _close_in_memory(thread, expected_event_key, open_todo):
                 thread.save(ignore_permissions=True)
         else:
             if thread.status == "Closed":
@@ -780,7 +838,7 @@ def _reply(
             thread.last_reply_comment = comment.name
             thread.last_seen_event_key = expected_event_key
             if close_after:
-                _close_in_memory(thread, expected_event_key)
+                _close_in_memory(thread, expected_event_key, open_todo)
             thread.save(ignore_permissions=True)
 
     return {
@@ -828,10 +886,12 @@ def reply_and_close(
 
 def close_mention(thread_name: str, expected_last_event_key: str) -> dict[str, Any]:
     with _savepoint("mention_close"):
+        # ToDo before Thread, as in conversion: one global lock order.
+        locked_todos = _lock_open_todos(_get_owned_thread(thread_name))
         thread = _get_owned_thread(thread_name, for_update=True)
         _get_reference_doc(thread)
         expected_event_key = _assert_expected_event(thread, expected_last_event_key)
-        if _close_in_memory(thread, expected_event_key):
+        if _close_in_memory(thread, expected_event_key, _open_followup_from(thread, locked_todos)):
             thread.save(ignore_permissions=True)
     return {"mention": _serialize_thread(thread)}
 
@@ -888,6 +948,13 @@ def _select_locked_todo(thread, todos: list[Any]):
         if todo.name == thread.converted_to_todo:
             return todo
     return todos[0] if todos else None
+
+
+def _open_followup_from(thread, locked_todos: list[Any]):
+    """The locked open follow-up of this employee on this document, if one exists."""
+
+    todo = _select_locked_todo(thread, locked_todos)
+    return todo if _locked_todo_is_valid(todo, thread) else None
 
 
 def _same_thread_identity(current, snapshot) -> bool:

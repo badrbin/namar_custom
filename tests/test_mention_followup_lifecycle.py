@@ -464,7 +464,7 @@ class MentionFollowupLifecycleTestCase(unittest.TestCase):
         self.assertEqual(thread.last_event_key, event_key)
         self.assertEqual(thread.last_seen_event_key, "event-old")
 
-    def test_new_mention_keeps_open_followup_in_progress_and_unread(self):
+    def test_new_mention_returns_followed_thread_to_decision_and_keeps_its_followup(self):
         module, _, database = load_events_module()
         reference_doctype = "Sales Order"
         reference_name = "SO-ACTIVE"
@@ -509,10 +509,61 @@ class MentionFollowupLifecycleTestCase(unittest.TestCase):
             event_key=event_key,
         )
 
-        self.assertEqual(thread.status, "Converted")
+        # The newer message waits for a decision; the open follow-up stays linked.
+        self.assertEqual(thread.status, "Open")
         self.assertEqual(thread.converted_to_todo, "TODO-ACTIVE")
+        self.assertEqual(todo.status, "Open")
         self.assertEqual(thread.last_event_key, event_key)
         self.assertEqual(thread.last_seen_event_key, "event-old")
+
+    def test_rescheduling_the_followup_does_not_decide_a_waiting_message(self):
+        module, _, database = load_events_module()
+        todo = make_todo(database, status="Open")
+        todo.get_doc_before_save = lambda: FakeDict(todo, status="Open")
+        thread = make_thread(database, status="Open")
+
+        module.sync_linked_mentions_on_todo_change(todo)
+
+        self.assertEqual(thread.status, "Open")
+        self.assertEqual(thread.save_count, 0)
+        self.assertEqual(database.events, {})
+
+    def test_reopened_followup_takes_its_open_thread_back(self):
+        for previous_status in ("Closed", "Cancelled"):
+            module, _, database = load_events_module()
+            todo = make_todo(database, status="Open")
+            todo.get_doc_before_save = lambda status=previous_status: FakeDict(todo, status=status)
+            thread = make_thread(database, status="Open")
+
+            module.sync_linked_mentions_on_todo_change(todo)
+
+            with self.subTest(previous_status=previous_status):
+                self.assertEqual(thread.status, "Converted")
+
+    def test_completed_followup_leaves_a_waiting_message_in_the_queue(self):
+        module, _, database = load_events_module()
+        todo = make_todo(database, status="Closed")
+        thread = make_thread(database, status="Open")
+
+        module.sync_linked_mentions_on_todo_change(todo)
+
+        self.assertEqual(thread.status, "Open")
+        self.assertEqual(thread.closed_via_followup, 0)
+        self.assertEqual(thread.save_count, 0)
+
+    def test_schedule_next_carries_a_waiting_message_to_the_next_followup(self):
+        module, _, database = load_events_module()
+        current = make_todo(database, status="Closed")
+        next_todo = make_todo(database, name="TODO-2", status="Open")
+        thread = make_thread(database, status="Open")
+
+        transferred = module.transfer_linked_mentions_to_next_todo(current, next_todo)
+
+        self.assertEqual(transferred, 0, "only threads in follow-up are counted as transferred")
+        self.assertEqual(thread.status, "Open")
+        self.assertEqual(thread.converted_to_todo, "TODO-2")
+        self.assertEqual(thread.last_seen_event_key, "event-old")
+        self.assertEqual(database.events, {})
 
     def test_patch_file_uses_explicit_pre_and_post_model_sections(self):
         parser = ConfigParser(allow_no_value=True, delimiters="\n")
