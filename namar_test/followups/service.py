@@ -982,6 +982,59 @@ def _get_direct_approval_detail(user, key):
     }
 
 
+def apply_approval_action(action_name: str, action: str, expected_state: str) -> dict[str, Any]:
+    """Take one workflow action on a waiting document without opening its form.
+
+    The action goes through the framework's own ``apply_workflow``: role,
+    self-approval and condition rules, and every validation of the document, apply
+    exactly as from the form. The stage the employee was looking at is required so
+    that a document which has moved on is never advanced twice.
+    """
+
+    user = _assert_authenticated()
+    if not _approval_direct_enabled():
+        frappe.throw("تنفيذ الإجراء من متابعاتي غير متاح في هذا الوضع.", frappe.ValidationError)
+    key = _required(action_name, "اسم الموافقة", MAX_REFERENCE_LENGTH * 2 + 2)
+    workflow_action = _required(action, "الإجراء", MAX_REFERENCE_LENGTH)
+    displayed_state = _required(expected_state, "مرحلة المستند", MAX_REFERENCE_LENGTH)
+
+    from namar_test.followups import approval_direct
+
+    unavailable = "الموافقة غير متاحة لك أو لم تعد مفتوحة"
+    parts = approval_direct.split_key(key)
+    if not parts:
+        frappe.throw(unavailable, frappe.PermissionError)
+    doctype, name = parts
+    try:
+        with quiet_reference_errors(frappe):
+            # One employee at a time per document: a second click waits here and
+            # then sees the stage the first one left.
+            if not reference_exists(frappe, doctype, name, for_update=True):
+                raise frappe.DoesNotExistError
+            detail = approval_direct.read_detail(user, key)
+    except (frappe.PermissionError, frappe.DoesNotExistError):
+        frappe.throw(unavailable, frappe.PermissionError)
+
+    current_state = clean_text(detail["item"].get("workflow_state"), MAX_REFERENCE_LENGTH)
+    if displayed_state != current_state:
+        frappe.throw(
+            "تغيّرت مرحلة المستند منذ عرضه. راجع مرحلته الحالية ثم أعد المحاولة.",
+            frappe.ValidationError,
+        )
+    if workflow_action not in {row.get("action") for row in detail["available_actions"]}:
+        frappe.throw("هذا الإجراء غير متاح لك في مرحلة المستند الحالية.", frappe.PermissionError)
+
+    frappe.model.workflow.apply_workflow(detail["document"], workflow_action)
+    state_field = get_workflow_state_field(get_workflow_name(doctype))
+    return {
+        "reference_doctype": doctype,
+        "reference_name": name,
+        "action": workflow_action,
+        "previous_state": current_state,
+        "workflow_state": frappe.db.get_value(doctype, name, state_field) if state_field else None,
+    }
+
+
 def _get_indexed_approvals(user, search, scope, start, length, query_length):
     try:
         from namar_test.followups import approval_index
