@@ -426,10 +426,19 @@ def get_mention_detail(thread_name: str) -> dict[str, Any]:
         if event.event_type in {"Mention", "Reply"}
     ]
     followup = _followup_summary(thread)
+    # Everything written on the document, so the message is read in its sequence;
+    # the comments that mentioned this employee are marked.
+    written = followup_service.reference_comments(reference_doc)
+    mentioned = {
+        message["comment"] for message in messages if message["event_type"] == "Mention" and message["comment"]
+    }
+    for comment in written["comments"]:
+        comment["mentioned"] = comment["name"] in mentioned
     return {
         "mention": _serialize_thread(thread),
         "reference": followup_service._reference_summary(reference_doc),  # noqa: SLF001
         "messages": messages,
+        **written,
         "followup": followup,
         "permissions": _thread_permissions(thread, followup),
     }

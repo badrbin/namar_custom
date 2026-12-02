@@ -928,7 +928,7 @@
 	margin-top: 16px;
 }
 
-.mf-mention-thread-section {
+.mf-comments-section {
 	margin-top: 20px;
 }
 
@@ -960,6 +960,11 @@
 	background: var(--blue-50, #f5f9ff);
 	border-color: var(--mf-blue);
 	box-shadow: 0 0 0 2px rgb(36 144 239 / 8%);
+}
+
+/* Among the document's comments, the ones that mentioned the employee. */
+.mf-mention-message.is-mention .mf-message-card {
+	border-color: rgb(36 144 239 / 45%);
 }
 
 [data-theme="dark"] .mf-mention-message.is-current .mf-message-card {
@@ -1239,72 +1244,6 @@
 	background: var(--mf-dark);
 	border-color: var(--mf-dark);
 	color: var(--mf-on-dark);
-}
-
-.mf-timeline {
-	list-style: none;
-	margin: 4px 0 0;
-	padding: 0;
-}
-
-.mf-timeline-item {
-	display: grid;
-	grid-template-columns: 34px minmax(0, 1fr);
-	gap: 11px;
-	min-height: 54px;
-	padding-bottom: 13px;
-	position: relative;
-}
-
-.mf-timeline-item:not(:last-child)::before {
-	border-right: 1px dashed var(--mf-border);
-	content: "";
-	height: calc(100% - 25px);
-	position: absolute;
-	right: 16px;
-	top: 33px;
-}
-
-.mf-timeline-icon {
-	align-items: center;
-	background: var(--mf-soft);
-	border-radius: 50%;
-	color: var(--mf-muted);
-	display: inline-flex;
-	height: 34px;
-	justify-content: center;
-	position: relative;
-	width: 34px;
-	z-index: 1;
-}
-
-.mf-timeline-item.is-complete .mf-timeline-icon {
-	color: var(--mf-green);
-}
-
-.mf-timeline-item.is-current .mf-timeline-icon {
-	background: var(--mf-surface);
-	border: 1px solid var(--mf-ink);
-	color: var(--mf-ink);
-}
-
-.mf-timeline-copy {
-	align-items: start;
-	display: grid;
-	gap: 24px;
-	grid-template-columns: minmax(0, 1fr) auto;
-}
-
-.mf-timeline-item p {
-	font-size: 14px;
-	line-height: 1.55;
-	margin: 2px 0 3px;
-}
-
-.mf-timeline-item time {
-	color: var(--mf-muted);
-	font-size: 12px;
-	white-space: nowrap;
 }
 
 .mf-inline-empty {

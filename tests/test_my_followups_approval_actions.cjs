@@ -53,7 +53,10 @@ function makePage({ direct = true, names = ["A", "B", "C"], selected = "B", acti
     source: "approvals", bucket: "all", search: "", search_scope: "all",
     items: names.map((name) => item(name)), counts: { open: names.length }, total: names.length,
     selected_name: selected ? key(selected) : null,
-    detail: selected ? { ...item(selected), reference_type: "Material Request", available_actions: actions, timeline: [] } : null,
+    detail: selected ? {
+      ...item(selected), reference_type: "Material Request", available_actions: actions,
+      comments: [{ name: "C-1", author: "khaled@example.com", author_name: "خالد", creation: "2026-11-30 12:00:00", content: "المقاسات مرفوعة" }],
+    } : null,
     has_more: false, next_start: null, page_length: 25, list_status: "ready", detail_status: "ready",
     loading_more: false, action_busy: false, mobile_detail: true,
   };
@@ -62,6 +65,7 @@ function makePage({ direct = true, names = ["A", "B", "C"], selected = "B", acti
   page.$detail = { html: (value) => { page.html = value; }, attr: () => page.$detail };
   page.icon = (name) => `<i data-icon="${name}"></i>`;
   page.user_display = (user) => user || "";
+  page.mention_avatar = () => "";
   page.events = [];
   page.confirm = true;
   page.confirm_dialog = async (options) => {
@@ -102,6 +106,10 @@ function makePage({ direct = true, names = ["A", "B", "C"], selected = "B", acti
   assert.match(html, /<h2>اعتماد التوريد<\/h2>/);
   assert.doesNotMatch(html, /المطلوب للمراجعة|mf-required-box/);
   assert.match(html, /mf-reference-summary is-split[\s\S]*<strong>B<\/strong>[\s\S]*class="mf-reference-title">مؤسسة الباب</);
+  // What people wrote on the document is there to read before acting; its activity is not.
+  assert.match(html, /تعليقات المستند[\s\S]*class="mf-thread-count">تعليق واحد<[\s\S]*<strong>خالد<\/strong>[\s\S]*المقاسات مرفوعة/);
+  assert.doesNotMatch(html, /سجل المستند|mf-timeline/);
+  assert.ok(html.indexOf("mf-comments-section") < html.indexOf("mf-detail-actions is-approval has-actions"));
   const described = makePage();
   described.state.detail.summary = "راجع المقاسات قبل الاعتماد";
   described.render_approval_detail();
