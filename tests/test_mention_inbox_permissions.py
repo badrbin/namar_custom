@@ -168,6 +168,7 @@ def load_mention_service(
     fake_followup_service._readable_reference_title = lambda *args: None
     fake_followup_service._reference_summary = lambda doc: {}
     fake_followup_service._serialize_comment = lambda doc: {}
+    fake_followup_service.reference_comments = lambda doc: {"comments": [], "comments_has_more": False}
     fake_followup_service._serialize_todo = lambda doc: {}
 
     module_name = f"_namar_mention_service_permission_test_{id(fake_frappe)}"

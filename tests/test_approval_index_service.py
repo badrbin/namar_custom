@@ -116,6 +116,11 @@ class IndexedServiceRuntime:
         with (
             patch.object(self.service, "_reference_summary", return_value={"name": "MREQ-WA-0"}),
             patch.object(self.service, "_get_timeline", return_value=[{"content": "مرخص"}]),
+            patch.object(
+                self.service,
+                "reference_comments",
+                return_value={"comments": [{"content": "تعليق مرخص"}], "comments_has_more": False},
+            ),
         ):
             yield
 
@@ -338,6 +343,7 @@ class ApprovalIndexServiceTestCase(unittest.TestCase):
             result = runtime.service.get_approval_detail("WA-0")
         self.assertEqual(result["approval"]["routing"], ROUTING)
         self.assertEqual(result["available_actions"], [{"action": "Approve", "next_state": "Approved", "allowed": "Approver"}])
+        self.assertEqual((result["comments"], result["comments_has_more"]), ([{"content": "تعليق مرخص"}], False))
         self.assertEqual(runtime.engine.assert_visible.call_args_list, [
             call(USER, "WA-0", with_snapshot=True), call(USER, "WA-0"),
         ])
@@ -352,7 +358,7 @@ class ApprovalIndexServiceTestCase(unittest.TestCase):
         with runtime.installed(), runtime.detail_helpers():
             result = runtime.service.get_approval_detail("WA-0")
         self.assertEqual(result["status"], "updating")
-        for key in ("approval", "reference", "timeline", "available_actions"):
+        for key in ("approval", "reference", "timeline", "comments", "available_actions"):
             self.assertNotIn(key, result)
 
     def test_detail_mid_read_revocation_does_not_return_hydrated_document(self):

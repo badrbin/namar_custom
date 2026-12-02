@@ -1189,10 +1189,9 @@ class NamarMyFollowups {
 		const messages = this.first_array(detail.messages);
 		const permissions = detail.permissions || {};
 		// The message that brought the conversation here comes first and in full,
-		// the reply right under it, and everything earlier after that, newest first.
+		// the reply right under it, and then everything written on the document.
 		const latest_index = this.latest_mention_index(messages, detail);
 		const latest_message = latest_index >= 0 ? messages[latest_index] : null;
-		const earlier = messages.filter((_, index) => index !== latest_index).reverse();
 		const reference_type = this.reference_type(detail);
 		const reference_name = this.reference_name(detail);
 		const reference_title = this.first(detail.reference_title, reference_name);
@@ -1283,17 +1282,7 @@ class NamarMyFollowups {
 						</section>
 					` : ""}
 
-					${earlier.length ? `
-						<section class="mf-section mf-mention-thread-section" aria-labelledby="mf-mention-thread-heading">
-							<div class="mf-section-heading">
-								<h3 id="mf-mention-thread-heading">${this.escape(__("الرسائل السابقة"))}</h3>
-								<span class="mf-thread-count">${this.escape(this.messages_label(earlier.length))}</span>
-							</div>
-							<ol class="mf-mention-messages">
-								${earlier.map((message) => this.render_mention_message(message)).join("")}
-							</ol>
-						</section>
-					` : ""}
+					${this.render_reference_comments(detail, { shown_above: this.first(latest_message?.comment) })}
 				</div>
 
 				${has_actions ? `
@@ -1478,7 +1467,6 @@ class NamarMyFollowups {
 		);
 		const show_requested = requested && this.plain_text(requested) !== this.plain_text(title);
 		const status = this.followup_state_label(detail, due);
-		const timeline = this.first_array(detail.timeline, detail.activities, detail.activity);
 		const permissions = detail.permissions || {};
 		const can_complete = permissions.can_complete !== false;
 		const can_reschedule = permissions.can_reschedule !== false;
@@ -1540,13 +1528,7 @@ class NamarMyFollowups {
 						</section>
 					` : ""}
 
-					<section class="mf-section mf-timeline-section">
-						<h3>${this.escape(__("سجل المتابعة"))}</h3>
-						${this.render_timeline(timeline, {
-							include_current: detail.status === "Open",
-							current_label: this.first(detail.current_step, detail.work_state_label, __("بانتظار الإجراء")),
-						})}
-					</section>
+					${this.render_reference_comments(detail)}
 				</div>
 
 				<footer class="mf-detail-actions is-followup">
@@ -1579,7 +1561,6 @@ class NamarMyFollowups {
 			: "";
 		const approver = this.first(detail.user_name, this.user_display(detail.user));
 		const summary = this.first(detail.summary, detail.description, detail.message, detail.workflow_state);
-		const timeline = this.first_array(detail.timeline, detail.activities, detail.activity);
 		const waiting = this.approval_waiting_label(detail);
 		const actions = this.approval_actions(detail);
 		// A direct worklist takes the workflow action here; the document stays one tap away.
@@ -1629,12 +1610,7 @@ class NamarMyFollowups {
 						</section>
 					` : ""}
 
-					${timeline.length ? `
-						<section class="mf-section mf-timeline-section">
-							<h3>${this.escape(__("سجل المستند"))}</h3>
-							${this.render_timeline(timeline)}
-						</section>
-					` : ""}
+					${this.render_reference_comments(detail)}
 				</div>
 
 				${act_here ? `
@@ -1689,35 +1665,54 @@ class NamarMyFollowups {
 		return `<p class="mf-approval-routing-notice" dir="rtl">${this.escape(note)}</p>`;
 	}
 
-	render_timeline(items, { include_current = false, current_label = "" } = {}) {
-		const entries = [...items];
-		if (include_current) {
-			entries.push({ label: current_label || __("بانتظار الإجراء"), is_current: true });
-		}
-		if (!entries.length) {
-			return `<div class="mf-inline-empty">${this.escape(__("لا يوجد سجل متابعة بعد."))}</div>`;
-		}
+	render_reference_comments(detail, { shown_above = "" } = {}) {
+		// What people wrote on the document, newest first, so a message, a follow-up
+		// or an approval is read in its sequence. Stage changes and the rest of the
+		// activity stay in the document itself.
+		const comments = this.first_array(detail.comments);
+		if (!comments.length) return "";
+		// A lone comment that is already shown above would only be repeated.
+		if (comments.length === 1 && shown_above && String(comments[0].name) === String(shown_above)) return "";
+		const more = Boolean(detail.comments_has_more);
+		return `
+			<section class="mf-section mf-comments-section" aria-labelledby="mf-comments-heading">
+				<div class="mf-section-heading">
+					<h3 id="mf-comments-heading">${this.escape(__("تعليقات المستند"))}</h3>
+					<span class="mf-thread-count">${this.escape(more ? __("أحدث {0}", [comments.length]) : this.comments_label(comments.length))}</span>
+				</div>
+				<ol class="mf-mention-messages">
+					${comments.map((comment) => this.render_reference_comment(comment)).join("")}
+				</ol>
+				${more ? `<p class="mf-inline-empty">${this.escape(__("التعليقات الأقدم في المستند نفسه."))}</p>` : ""}
+			</section>
+		`;
+	}
 
-		return `<ol class="mf-timeline">
-			${entries.map((entry) => {
-				const label = this.first(entry.label, entry.title, entry.description, entry.content, __("تحديث"));
-				const date = this.first(entry.date, entry.creation, entry.timestamp, entry.modified);
-				const is_complete = Boolean(
-					entry.completed || entry.is_completed || entry.status === "Closed" || entry.comment_type === "Assignment"
-				);
-				const is_current = Boolean(entry.is_current);
-				const icon = is_complete ? "tick" : is_current ? "primitive-dot" : "comment";
-				return `
-					<li class="mf-timeline-item ${is_complete ? "is-complete" : ""} ${is_current ? "is-current" : ""}">
-						<span class="mf-timeline-icon">${this.icon(icon, "xs")}</span>
-						<div class="mf-timeline-copy">
-							<p>${this.escape(this.plain_text(label))}</p>
-							${date ? `<time>${this.escape(this.format_timeline_date(date))}</time>` : ""}
+	render_reference_comment(comment) {
+		const author = this.first(comment.author_name, this.user_display(comment.author), __("غير معروف"));
+		const mentioned = Boolean(comment.mentioned);
+		return `
+			<li class="mf-mention-message ${mentioned ? "is-mention" : ""}">
+				<div class="mf-message-avatar">${this.mention_avatar(comment.author, author, "avatar-medium")}</div>
+				<article class="mf-message-card">
+					<header>
+						<strong>${this.escape(author)}</strong>
+						<div class="mf-message-meta">
+							${mentioned ? `<span>${this.escape(__("ذكرك هنا"))}</span>` : ""}
+							${comment.creation ? `<time datetime="${this.escape_attr(comment.creation)}">${this.escape(this.format_datetime(comment.creation))}</time>` : ""}
 						</div>
-					</li>
-				`;
-			}).join("")}
-		</ol>`;
+					</header>
+					<p dir="auto">${this.escape(this.first(comment.content, __("تعليق بلا نص")))}</p>
+				</article>
+			</li>
+		`;
+	}
+
+	comments_label(count) {
+		const total = this.number(count);
+		if (total === 1) return __("تعليق واحد");
+		if (total === 2) return __("تعليقان");
+		return total >= 3 && total <= 10 ? __("{0} تعليقات", [total]) : __("{0} تعليقًا", [total]);
 	}
 
 	render_detail_empty() {
@@ -2428,6 +2423,8 @@ class NamarMyFollowups {
 				reference_title: this.first(record.reference_title, reference.reference_title, reference.title),
 				reference_route: this.first(record.reference_route, reference.reference_route, reference.route),
 				messages: this.first_array(payload.messages, record.messages),
+				comments: this.first_array(payload.comments, record.comments),
+				comments_has_more: Boolean(payload.comments_has_more),
 				followup: payload.followup || record.followup || null,
 				permissions: payload.permissions || record.permissions || {},
 			};
@@ -2436,7 +2433,6 @@ class NamarMyFollowups {
 			? payload.approval || payload
 			: payload.followup || payload;
 		const reference = payload.reference || {};
-		const timeline = this.first_array(payload.timeline, record.timeline);
 
 		return {
 			...record,
@@ -2452,7 +2448,8 @@ class NamarMyFollowups {
 			reference_title: this.first(reference.title, record.reference_title),
 			reference_route: this.first(reference.route, record.reference_route),
 			reference_status: this.first(reference.workflow_state, reference.status),
-			timeline: [...timeline].reverse(),
+			comments: this.first_array(payload.comments, record.comments),
+			comments_has_more: Boolean(payload.comments_has_more),
 			permissions: payload.permissions || record.permissions || {},
 			available_actions: payload.available_actions || record.available_actions || [],
 			permitted_roles: payload.permitted_roles || record.permitted_roles || [],

@@ -1,5 +1,6 @@
 // The inbox of My Followups: what a card shows, the order of a conversation's
-// detail, and a conversation that waits for a decision while its follow-up is open.
+// detail with the document's comments, and a conversation that waits for a decision
+// while its follow-up is open.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -44,6 +45,10 @@ const message = (comment, at, text, extra = {}) => ({
   from_user: "khaled@example.com", from_user_name: "خالد", content_plain: text, ...extra,
 });
 
+const comment = (name, at, content, author_name, extra = {}) => ({
+  name, author: `${name}@example.com`, author_name, creation: `2026-11-30 ${at}:00`, content, ...extra,
+});
+
 function detail(extra = {}) {
   return {
     name: "THREAD-1", status: "Open", reference_doctype: "Material Request", reference_name: "MREQ-13345",
@@ -53,6 +58,14 @@ function detail(extra = {}) {
       message("C-2", "14:19", "السؤال، النسخة الأولى"),
       message("R-1", "14:25", "ردّي على السؤال", { event_type: "Reply", from_user_name: "أنا" }),
       message("C-2", "14:41", "السؤال، النسخة الأخيرة"),
+    ],
+    // Everything written on the document, newest first; each comment once, as it reads now.
+    comments: [
+      comment("C-3", "15:10", "رد من زميلة بعد السؤال", "سارة"),
+      comment("R-1", "14:25", "ردّي على السؤال", "أنا"),
+      comment("C-2", "14:19", "السؤال، النسخة الأخيرة", "خالد", { mentioned: true }),
+      comment("C-1", "10:00", "رسالة قديمة", "خالد", { mentioned: true }),
+      comment("C-0", "09:00", "تعليق لم يُذكر فيه الموظف", "عمر"),
     ],
     permissions: { can_reply: true, can_close: true, can_reopen: false, can_convert: true },
     ...extra,
@@ -106,15 +119,24 @@ const position = (html, text) => {
   // The message that brought the conversation here leads, in its latest version.
   const latest = position(html, "السؤال، النسخة الأخيرة");
   const reply = position(html, 'class="mf-section mf-mention-reply-section"');
-  const earlierHeading = position(html, "الرسائل السابقة");
-  assert.ok(latest < reply && reply < earlierHeading, "message, then the reply box, then the earlier messages");
+  const heading = position(html, "تعليقات المستند");
+  assert.ok(latest < reply && reply < heading, "message, then the reply box, then the document's comments");
   assert.match(html, /<div class="mf-mention-message is-current">/);
-  assert.equal(html.match(/ذكرك هنا/g).length, 1, "only the leading message is marked");
-  // Everything earlier follows, newest first.
-  const order = ["ردّي على السؤال", "السؤال، النسخة الأولى", "رسالة قديمة"].map((text) => position(html, text));
-  assert.deepEqual([...order].sort((a, b) => a - b), order);
-  assert.ok(order[0] > earlierHeading);
-  assert.match(html, /class="mf-thread-count">3 رسائل</);
+  assert.doesNotMatch(html, /الرسائل السابقة/);
+  // Then everything written on the document, in its sequence, whoever wrote it.
+  const section = html.slice(heading);
+  const order = ["رد من زميلة بعد السؤال", "ردّي على السؤال", "السؤال، النسخة الأخيرة", "رسالة قديمة", "تعليق لم يُذكر فيه الموظف"]
+    .map((text) => position(section, text));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "newest first");
+  assert.equal(section.match(/class="mf-mention-message /g).length, 5, "each comment once");
+  assert.doesNotMatch(html, /النسخة الأولى/, "an edited comment is one comment, as it reads now");
+  assert.match(html, /class="mf-thread-count">5 تعليقات</);
+  assert.match(section, /<strong>عمر<\/strong>/, "a comment that did not mention the employee names its author too");
+  assert.match(section, /<time datetime="2026-11-30 15:10:00">/);
+  // The comments that mentioned the employee are marked, and only those.
+  assert.equal(section.match(/class="mf-mention-message is-mention"/g).length, 2);
+  assert.equal(html.match(/ذكرك هنا/g).length, 3, "the leading message and the two comments that mentioned the employee");
+  assert.doesNotMatch(section, /is-current/);
   // Replying is the primary action; closing and converting are secondary.
   assert.match(html, /class="mf-action-btn is-primary mf-mention-reply">/);
   assert.match(html, /class="mf-action-btn is-secondary mf-mention-convert">/);
@@ -140,10 +162,29 @@ const position = (html, text) => {
   assert.equal(page.messages_label(11), "11 رسائل");
 }
 
-// One message only: no "earlier" section; no reply box when the conversation is closed.
+// The only comment is the message above: it is not repeated. No reply box when the conversation is closed.
 {
-  const single = render({ messages: [message("C-2", "14:41", "رسالة وحيدة")] }).html;
-  assert.doesNotMatch(single, /الرسائل السابقة/);
+  const lone = [comment("C-2", "14:41", "رسالة وحيدة", "خالد", { mentioned: true })];
+  const single = render({ messages: [message("C-2", "14:41", "رسالة وحيدة")], comments: lone }).html;
+  assert.doesNotMatch(single, /تعليقات المستند|mf-comments-section/);
+  assert.equal(single.match(/رسالة وحيدة/g).length, 1);
+  assert.doesNotMatch(render({ comments: [] }).html, /تعليقات المستند/);
+  // A lone comment that is not the message above is still shown.
+  const other = render({ messages: [message("C-2", "14:41", "رسالة وحيدة")], comments: [comment("C-9", "16:00", "تعليق آخر", "عمر")] }).html;
+  assert.match(other, /class="mf-thread-count">تعليق واحد</);
+  // An unusually long history says that it is the newest part.
+  const long = render({ comments_has_more: true }).html;
+  assert.match(long, /class="mf-thread-count">أحدث 5</);
+  assert.match(long, /التعليقات الأقدم في المستند نفسه\./);
+  // Text is shown as text.
+  const hostile = render({ comments: [comment("C-9", "16:00", "<img src=x onerror=alert(1)>", "<b>عمر</b>")] }).html;
+  assert.doesNotMatch(hostile, /<img|<b>عمر/);
+  assert.match(hostile, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  const page = makePage();
+  assert.deepEqual(
+    [1, 2, 3, 10, 11, 200].map((count) => page.comments_label(count)),
+    ["تعليق واحد", "تعليقان", "3 تعليقات", "10 تعليقات", "11 تعليقًا", "200 تعليقًا"]
+  );
   const closed = render({
     status: "Closed", permissions: { can_reply: false, can_close: false, can_reopen: true, can_convert: false },
   });

@@ -305,7 +305,12 @@ async function buckets() {
 function detailPage(extra = {}, permissions = {}) {
   const page = makePage({ selected_name: "TODO-1" });
   page.state.detail = {
-    ...followup("TODO-1"), has_linked_reference: true, timeline: [],
+    ...followup("TODO-1"), has_linked_reference: true,
+    // What the server sends for the document: its written comments, newest first.
+    comments: [
+      { name: "C-2", author: "khaled@example.com", author_name: "خالد", creation: "2026-11-30 12:00:00", content: "تم الاتصال بالعميل" },
+      { name: "C-1", author: "sara@example.com", author_name: "سارة", creation: "2026-11-29 09:00:00", content: "العميل طلب تأجيل" },
+    ],
     permissions: { can_complete: true, can_reschedule: true, can_add_note: true, ...permissions }, ...extra,
   };
   page.render_followup_detail();
@@ -327,7 +332,12 @@ function detailPage(extra = {}, permissions = {}) {
   assert.deepEqual([...order].sort((a, b) => a - b), order, "the footer reads right to left: done, done and next, reschedule");
   assert.match(html, /mf-detail-actions is-followup/);
   assert.doesNotMatch(html, /طلب بواسطة|mf-detail-requester/, "an own follow-up names nobody");
-  assert.ok(html.indexOf("mf-result-section") < html.indexOf("mf-timeline-section"), "ready replies come before the history");
+  // The document's written comments follow, with who wrote each; no stage changes or other activity.
+  assert.ok(html.indexOf("mf-result-section") < html.indexOf("mf-comments-section"), "ready replies come before the comments");
+  assert.match(html, /تعليقات المستند[\s\S]*class="mf-thread-count">تعليقان</);
+  assert.match(html, /<strong>خالد<\/strong>[\s\S]*تم الاتصال بالعميل[\s\S]*<strong>سارة<\/strong>[\s\S]*العميل طلب تأجيل/);
+  assert.doesNotMatch(html, /سجل المتابعة|mf-timeline|بانتظار الإجراء|ذكرك هنا/);
+  assert.doesNotMatch(detailPage({ comments: [] }).$detail.value, /تعليقات المستند|mf-comments-section/);
   // The header names the request by its number first, and its state in Arabic.
   assert.match(html, /mf-reference-summary is-split/);
   assert.match(html, /<strong>MREQ-TODO-1<\/strong>[\s\S]*class="mf-reference-title">مؤسسة الباب</);
