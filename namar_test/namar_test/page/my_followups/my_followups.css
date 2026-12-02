@@ -1025,6 +1025,12 @@
 	white-space: normal;
 }
 
+/* Desk centres an icon inside a paragraph with automatic margins. */
+.mf-message-card .mf-comment-pictures .icon {
+	flex: none;
+	margin: 0;
+}
+
 .mf-converted-followup-card {
 	align-items: center;
 	background: var(--green-100, #e6f7ed);
