@@ -164,6 +164,70 @@ class MentionReplySearchTestCase(unittest.TestCase):
         self.assertGreater(options["limit_page_length"], 0)
         self.assertLessEqual(options["limit_page_length"], 50)
 
+    def search(self, term, rows, *, latest="", users=None, eligible=None):
+        module, _ = load_service(user_rows=rows, users=users)
+        thread = SimpleNamespace(latest_from_user=latest)
+        module._get_owned_thread = lambda thread_name: thread
+        module._get_reference_doc = lambda owned_thread: SimpleNamespace(name="DOC-1")
+        module._eligible_mention_user = eligible or (lambda owned_thread, candidate: candidate)
+        return [row["value"] for row in call_service(module, "search_reply_mentions", "THREAD-1", term)]
+
+    def test_arabic_search_finds_a_name_however_its_owner_typed_it(self):
+        rows = [
+            SimpleNamespace(name="a1@example.com", full_name="احمد محي الدين"),
+            SimpleNamespace(name="a2@example.com", full_name="أحمد الشربيني"),
+            SimpleNamespace(name="o1@example.com", full_name="اسامه خالد"),
+            SimpleNamespace(name="o2@example.com", full_name="أسامة العتيبي"),
+            SimpleNamespace(name="m1@example.com", full_name="مصطفى كمال"),
+            SimpleNamespace(name="s1@example.com", full_name="سعد الحربي"),
+        ]
+
+        # Typed without the hamza, as most people do, and with it.
+        for term in ("احمد", "أحمد", "أحم"):
+            with self.subTest(term=term):
+                self.assertEqual(self.search(term, rows), ["أحمد الشربيني", "احمد محي الدين"])
+        for term in ("اسامة", "أسامه", "اسامه"):
+            with self.subTest(term=term):
+                self.assertEqual(self.search(term, rows), ["أسامة العتيبي", "اسامه خالد"])
+        self.assertEqual(self.search("مصطفي", rows), ["مصطفى كمال"])
+        # Other names stay out: the letters are read alike, not guessed at.
+        self.assertEqual(self.search("سعيد", rows), [])
+        self.assertEqual(self.search("حرب", rows), ["سعد الحربي"])
+
+    def test_arabic_search_reads_the_last_sender_the_same_way(self):
+        rows = [SimpleNamespace(name="other@example.com", full_name="خالد سعد")]
+        users = {"sender@example.com": enabled_user("أحمد الأحمدي")}
+
+        self.assertEqual(
+            self.search("احمد", rows, latest="sender@example.com", users=users),
+            ["أحمد الأحمدي"],
+        )
+        self.assertEqual(
+            self.search("", rows, latest="sender@example.com", users=users),
+            ["أحمد الأحمدي", "خالد سعد"],
+        )
+        self.assertEqual(self.search("خالد", rows, latest="sender@example.com", users=users), ["خالد سعد"])
+
+    def test_latin_search_still_ignores_case_and_reads_the_login_name(self):
+        rows = [
+            SimpleNamespace(name="badr@example.com", full_name="BADR ARROUG"),
+            SimpleNamespace(name="majed@example.com", full_name="ماجد"),
+        ]
+
+        self.assertEqual(self.search("badr", rows), ["BADR ARROUG"])
+        self.assertEqual(self.search("Arr", rows), ["BADR ARROUG"])
+        self.assertEqual(self.search("maj", rows), ["ماجد"])
+        self.assertEqual(self.search("zzz", rows), [])
+
+    def test_search_leaves_out_who_may_not_read_the_document(self):
+        rows = [
+            SimpleNamespace(name="a1@example.com", full_name="احمد محي الدين"),
+            SimpleNamespace(name="a2@example.com", full_name="أحمد الشربيني"),
+        ]
+        eligible = lambda owned_thread, candidate: None if candidate == "a2@example.com" else candidate
+
+        self.assertEqual(self.search("أحمد", rows, eligible=eligible), ["احمد محي الدين"])
+
 
 class MentionReplyMarkupTestCase(unittest.TestCase):
     def test_html_is_flattened_and_mentions_are_rebuilt_server_side(self):

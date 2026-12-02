@@ -21,6 +21,7 @@ from namar_test.followups.logic import (
     image_count,
     plain_multiline,
     plain_text,
+    search_key,
     timeline_comment,
     timeline_target,
     todo_filters,
@@ -382,6 +383,28 @@ class FollowupsLogicTestCase(unittest.TestCase):
         )
 
         self.assertEqual(plain_multiline(mention), "للاعتماد @Mohamed Abu El Magd اليوم")
+
+    def test_search_key_reads_a_name_the_way_people_type_it(self):
+        # Each employee typed his own name: with or without hamza, teh marbuta or heh.
+        self.assertEqual(search_key("أحمد"), search_key("احمد"))
+        self.assertEqual(search_key("إبراهيم"), search_key("ابراهيم"))
+        self.assertEqual(search_key("آمنة"), search_key("امنه"))
+        self.assertEqual(search_key("أسامة"), search_key("اسامه"))
+        self.assertEqual(search_key("مصطفى"), search_key("مصطفي"))
+        self.assertEqual(search_key("رائد"), search_key("رايد"))
+        self.assertEqual(search_key("مؤمن"), search_key("مومن"))
+        self.assertEqual(search_key("مُحَمَّد"), search_key("محمد"))
+        self.assertEqual(search_key("محـــمد"), search_key("محمد"))
+        # The kaf and yeh of a Persian keyboard look the same on screen.
+        self.assertEqual(search_key("ترکی"), search_key("تركي"))
+        self.assertIn(search_key("احمد"), search_key("أحمد الشربيني"))
+
+    def test_search_key_keeps_other_names_apart_and_ignores_case(self):
+        self.assertNotEqual(search_key("أحمد"), search_key("حمد"))
+        self.assertNotEqual(search_key("سعد"), search_key("سعيد"))
+        self.assertEqual(search_key("  BADR Arroug "), "badr arroug")
+        self.assertEqual(search_key(None), "")
+        self.assertEqual(search_key(15), "15")
 
     def test_unlinked_todo_uses_its_own_timeline(self):
         self.assertEqual(

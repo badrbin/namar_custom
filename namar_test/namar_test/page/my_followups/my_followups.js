@@ -1371,15 +1371,19 @@ class NamarMyFollowups {
 		const quill = control.quill;
 		if (!quill) return;
 		quill.root.id = "mf-mention-reply-input";
-		quill.root.setAttribute("dir", "auto");
+		this.set_reply_direction(quill);
 		quill.root.setAttribute("aria-label", __("اكتب ردك"));
 		quill.root.dataset.placeholder = __("اكتب ردك على المستند...");
 		quill.on("text-change", () => {
-			if (this.mention_reply_control === control) this.state.reply_request_id = null;
+			if (this.mention_reply_control !== control) return;
+			this.state.reply_request_id = null;
+			this.set_reply_direction(quill);
 		});
 
 		const mention_module = quill.getModule("mention");
 		if (!mention_module) return;
+		this.keep_mention_list_in_reply_box(quill, mention_module);
+		this.open_mention_list_on_first_letter(quill, mention_module);
 		let search_sequence = 0;
 		mention_module.options.source = frappe.utils.debounce(async (search_term, render_list) => {
 			const sequence = ++search_sequence;
@@ -1404,6 +1408,53 @@ class NamarMyFollowups {
 				render_list([], search_term);
 			}
 		}, 300);
+	}
+
+	set_reply_direction(quill) {
+		// As for the text shown on the page: Arabic letters anywhere read from the right, Latin
+		// letters alone from the left, and a box with no letters yet follows the page. Left to
+		// the browser, a lone "@" stood at the left and jumped to the right with the first
+		// Arabic letter, and its list of names with it. A mentioned name counts as text here,
+		// which the editor's own text leaves out.
+		const direction = this.text_direction(quill.root.textContent) || "rtl";
+		if (quill.root.getAttribute("dir") === direction) return;
+		quill.root.setAttribute("dir", direction);
+		const mention_module = quill.getModule("mention");
+		if (mention_module?.isOpen) mention_module.setMentionContainerPosition?.();
+	}
+
+	keep_mention_list_in_reply_box(quill, mention_module) {
+		// The framework opens the list of names from the "@" towards the right and minds only
+		// the edge of the window. In right-to-left text the "@" stands at the right edge of the
+		// box, so the list ran out of the panel and its names were cut off. Here it opens the
+		// way the text runs and stays inside the box. A list that a later framework keeps
+		// elsewhere on the page is measured differently and is left to the framework.
+		const place = mention_module.setMentionContainerPosition;
+		if (typeof place !== "function") return;
+		mention_module.setMentionContainerPosition = (...args) => {
+			place.apply(mention_module, args);
+			const list = mention_module.mentionContainer;
+			if (!list || list.parentNode !== quill.container) return;
+			const at = quill.getBounds(mention_module.mentionCharPos, 1);
+			if (!at) return;
+			const room = quill.container.clientWidth - list.offsetWidth;
+			const rtl = window.getComputedStyle(quill.root).direction === "rtl";
+			const wanted = rtl ? at.right - list.offsetWidth : at.left;
+			list.style.left = `${Math.max(0, Math.min(wanted, room))}px`;
+		};
+	}
+
+	open_mention_list_on_first_letter(quill, mention_module) {
+		// The first letter of an empty line reaches the framework's list while the editor is
+		// still putting the caret back in its place, so a lone "@" opened nothing until a
+		// second letter came. Here the list looks once more when the caret has settled.
+		if (typeof mention_module.onSomethingChange !== "function") return;
+		quill.on("text-change", (delta, old_delta, source) => {
+			if (source !== "user") return;
+			window.setTimeout(() => {
+				if (this.mention_reply_control?.quill === quill) mention_module.onSomethingChange();
+			}, 0);
+		});
 	}
 
 	open_reply_mention_picker() {
@@ -1717,13 +1768,18 @@ class NamarMyFollowups {
 		`;
 	}
 
-	text_direction_attr(text) {
+	text_direction(text) {
 		// Arabic text reads from the right even when it opens with a Latin name, a
 		// document number or a link; the browser's own guess goes by the first letter.
 		// Text with no letters at all follows the page.
 		const value = String(text || "");
-		if (/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/.test(value)) return ' dir="rtl"';
-		return /[A-Za-z]/.test(value) ? ' dir="ltr"' : "";
+		if (/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/.test(value)) return "rtl";
+		return /[A-Za-z]/.test(value) ? "ltr" : "";
+	}
+
+	text_direction_attr(text) {
+		const direction = this.text_direction(text);
+		return direction ? ` dir="${direction}"` : "";
 	}
 
 	pictures_label(count) {
