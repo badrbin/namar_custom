@@ -30,6 +30,7 @@ from namar_custom.followups.logic import (
     parse_positive_int,
     plain_text,
     require_text,
+    search_key,
     validate_expected_mention_event_key,
 )
 
@@ -474,7 +475,8 @@ def search_reply_mentions(thread_name: str, search_term: str = "") -> list[dict[
     current_user = _assert_authenticated()
     thread = _get_owned_thread(thread_name)
     _get_reference_doc(thread)
-    term = normalize_search(search_term).casefold()
+    # «احمد» finds «أحمد»: names are compared without the differences people type them with.
+    term = search_key(normalize_search(search_term))
     rows = frappe.get_all(
         "User",
         fields=["name", "full_name"],
@@ -493,7 +495,7 @@ def search_reply_mentions(thread_name: str, search_term: str = "") -> list[dict[
     included_users: set[str] = set()
     if latest_sender and latest_sender != current_user:
         latest_label = _user_full_name(latest_sender) or latest_sender
-        latest_matches = not term or term in latest_label.casefold() or term in latest_sender.casefold()
+        latest_matches = not term or term in search_key(latest_label) or term in search_key(latest_sender)
         if latest_matches and _eligible_mention_user(thread, latest_sender):
             candidates.append((0, latest_label, latest_sender))
             included_users.add(latest_sender)
@@ -503,7 +505,7 @@ def search_reply_mentions(thread_name: str, search_term: str = "") -> list[dict[
         if user in included_users:
             continue
         label = clean_text(row.full_name, MAX_REFERENCE_LENGTH) or user
-        if term and term not in label.casefold() and term not in user.casefold():
+        if term and term not in search_key(label) and term not in search_key(user):
             continue
         if not _eligible_mention_user(thread, user):
             continue
