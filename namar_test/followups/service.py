@@ -32,6 +32,7 @@ from namar_test.followups.logic import (
     order_open_followups,
     page_window,
     pagination,
+    plain_multiline,
     plain_text,
     require_text,
     timeline_comment,
@@ -84,6 +85,11 @@ COMMENT_FIELDS = (
     "creation",
     "modified",
 )
+
+# The written comments of a document shown beside a message, a follow-up or an
+# approval. Requests carry a handful; the limit only bounds an unusual one.
+REFERENCE_COMMENT_FIELDS = ("name", "content", "owner", "comment_email", "comment_by", "creation")
+REFERENCE_COMMENT_LIMIT = 200
 
 T = TypeVar("T")
 
@@ -310,6 +316,54 @@ def _get_timeline(reference_doc, limit: int = 100) -> list[dict[str, Any]]:
         limit_page_length=limit,
     )
     return [_serialize_comment(comment) for comment in comments]
+
+
+def reference_comments(reference_doc, limit: int = REFERENCE_COMMENT_LIMIT) -> dict[str, Any]:
+    """What people wrote on a document, newest first, with who wrote it.
+
+    Only written comments: stage changes, assignments, attachments and the rest of
+    the activity stay in the document itself. Whoever may read the document may
+    read them, as in its own form.
+    """
+
+    reference_doc.check_permission("read")
+    rows = frappe.get_all(
+        "Comment",
+        fields=list(REFERENCE_COMMENT_FIELDS),
+        filters={
+            "reference_doctype": reference_doc.doctype,
+            "reference_name": reference_doc.name,
+            "comment_type": "Comment",
+        },
+        order_by="creation desc, name desc",
+        limit_page_length=limit + 1,
+    )
+    visible = rows[:limit]
+    authors = {
+        clean_text(row.get("comment_email") or row.get("owner"), MAX_REFERENCE_LENGTH) for row in visible
+    } - {""}
+    full_names = {
+        user.get("name"): user.get("full_name")
+        for user in (
+            frappe.get_all("User", filters={"name": ["in", sorted(authors)]}, fields=["name", "full_name"])
+            if authors
+            else []
+        )
+    }
+    items = []
+    for row in visible:
+        author = clean_text(row.get("comment_email") or row.get("owner"), MAX_REFERENCE_LENGTH)
+        items.append(
+            {
+                "name": row.get("name"),
+                "author": author,
+                "author_name": full_names.get(author) or clean_text(row.get("comment_by"), 140) or author,
+                "creation": row.get("creation"),
+                "content": plain_multiline(row.get("content"), MAX_NOTE_LENGTH),
+                "content_format": "plain_text",
+            }
+        )
+    return {"comments": items, "comments_has_more": len(rows) > limit}
 
 
 def _add_timeline_comment(reference_doc, label: str, value: Any, max_length: int):
@@ -580,6 +634,7 @@ def get_followup_detail(todo_name: str) -> dict[str, Any]:
         "followup": _serialize_todo(todo),
         "reference": _reference_summary(reference_doc),
         "timeline": _get_timeline(reference_doc),
+        **reference_comments(reference_doc),
         "permissions": {
             "can_complete": todo.status == "Open" and todo.has_permission("write"),
             "can_reschedule": todo.status == "Open" and todo.has_permission("write"),
@@ -980,6 +1035,7 @@ def _get_direct_approval_detail(user, key):
         "available_actions": detail["available_actions"],
         "permitted_roles": detail["permitted_roles"],
         "timeline": _get_timeline(reference_doc),
+        **reference_comments(reference_doc),
         "mode": approval_direct.MODE,
     }
 
@@ -1155,6 +1211,7 @@ def get_approval_detail(action_name: str) -> dict[str, Any]:
         "available_actions": available_actions,
         "permitted_roles": [row.role for row in action.get("permitted_roles") or []],
         "timeline": _get_timeline(reference_doc),
+        **reference_comments(reference_doc),
     }
     if _approval_index_enabled():
         approval_index.assert_visible(user, name)

@@ -160,6 +160,7 @@ class DirectDetailTests(unittest.TestCase):
                          ("Material Request", "MREQ-0", "عميل"))
         self.assertEqual(result["available_actions"][0]["action"], "اعتماد")
         self.assertEqual((result["permitted_roles"], result["timeline"], result["mode"]), (["قسم الإنتاج"], [], "direct"))
+        self.assertEqual((result["comments"], result["comments_has_more"]), ([], False))
         self.assertIn("read", runtime.document.permission_checks)
 
     def test_unavailable_document_is_one_clear_refusal(self):
