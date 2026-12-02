@@ -318,12 +318,20 @@ def _get_timeline(reference_doc, limit: int = 100) -> list[dict[str, Any]]:
     return [_serialize_comment(comment) for comment in comments]
 
 
+def _comment_author(row) -> str:
+    return clean_text(row.get("owner") or row.get("comment_email"), MAX_REFERENCE_LENGTH)
+
+
 def reference_comments(reference_doc, limit: int = REFERENCE_COMMENT_LIMIT) -> dict[str, Any]:
     """What people wrote on a document, newest first, with who wrote it.
 
     Only written comments: stage changes, assignments, attachments and the rest of
     the activity stay in the document itself. Whoever may read the document may
     read them, as in its own form.
+
+    The author is the account that wrote the comment (its owner), as the form
+    shows it: it follows an account whose address was changed, while the address
+    stored with the comment stays as it was typed in at the time.
     """
 
     reference_doc.check_permission("read")
@@ -339,9 +347,7 @@ def reference_comments(reference_doc, limit: int = REFERENCE_COMMENT_LIMIT) -> d
         limit_page_length=limit + 1,
     )
     visible = rows[:limit]
-    authors = {
-        clean_text(row.get("comment_email") or row.get("owner"), MAX_REFERENCE_LENGTH) for row in visible
-    } - {""}
+    authors = {_comment_author(row) for row in visible} - {""}
     full_names = {
         user.get("name"): user.get("full_name")
         for user in (
@@ -352,7 +358,7 @@ def reference_comments(reference_doc, limit: int = REFERENCE_COMMENT_LIMIT) -> d
     }
     items = []
     for row in visible:
-        author = clean_text(row.get("comment_email") or row.get("owner"), MAX_REFERENCE_LENGTH)
+        author = _comment_author(row)
         items.append(
             {
                 "name": row.get("name"),
