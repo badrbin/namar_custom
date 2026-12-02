@@ -1015,6 +1015,16 @@
 	word-break: break-word;
 }
 
+.mf-message-card .mf-comment-pictures {
+	align-items: center;
+	color: var(--mf-muted);
+	display: flex;
+	font-size: 12px;
+	gap: 6px;
+	line-height: 1.5;
+	white-space: normal;
+}
+
 .mf-converted-followup-card {
 	align-items: center;
 	background: var(--green-100, #e6f7ed);

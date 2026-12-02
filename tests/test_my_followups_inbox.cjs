@@ -185,6 +185,21 @@ const position = (html, text) => {
     [1, 2, 3, 10, 11, 200].map((count) => page.comments_label(count)),
     ["تعليق واحد", "تعليقان", "3 تعليقات", "10 تعليقات", "11 تعليقًا", "200 تعليقًا"]
   );
+  // A picture leaves no text: the comment says it is there, in the document.
+  const pictured = render({ comments: [
+    comment("C-9", "16:00", "", "عمر", { images: 1 }),
+    comment("C-8", "15:00", "المقاس كما في الصورة", "عمر", { images: 3 }),
+    comment("C-7", "14:00", "", "عمر"),
+  ] }).html;
+  assert.equal(pictured.match(/class="mf-comment-pictures"/g).length, 2);
+  assert.match(pictured, /صورة مرفقة، تُعرض في المستند/);
+  assert.match(pictured, /المقاس كما في الصورة<\/p>\s*<p class="mf-comment-pictures">[\s\S]*?3 صور مرفقة، تُعرض في المستند/);
+  assert.equal(pictured.match(/تعليق بلا نص/g).length, 1, "only the comment with neither text nor picture");
+  assert.deepEqual(
+    [0, 1, 2, 3, 10, 11].map((count) => page.pictures_label(count)),
+    ["", "صورة مرفقة، تُعرض في المستند", "صورتان مرفقتان، تُعرض في المستند", "3 صور مرفقة، تُعرض في المستند",
+      "10 صور مرفقة، تُعرض في المستند", "11 صورة مرفقة، تُعرض في المستند"]
+  );
   const closed = render({
     status: "Closed", permissions: { can_reply: false, can_close: false, can_reopen: true, can_convert: false },
   });

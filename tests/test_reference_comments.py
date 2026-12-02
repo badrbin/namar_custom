@@ -84,6 +84,7 @@ class ReferenceCommentsTestCase(unittest.TestCase):
         )
         self.assertEqual(result["comments"][0]["creation"], "2026-11-30 14:41:00")
         self.assertEqual({c["content_format"] for c in result["comments"]}, {"plain_text"})
+        self.assertEqual({c["images"] for c in result["comments"]}, {0})
         # Names are read once for all the authors.
         users = [query for doctype, query in fake_frappe.queries if doctype == "User"]
         self.assertEqual(len(users), 1)
@@ -102,6 +103,18 @@ class ReferenceCommentsTestCase(unittest.TestCase):
         self.assertEqual(
             [(c["author"], c["author_name"]) for c in module.reference_comments(document())["comments"]],
             [("sara@example.com", "سارة")],
+        )
+
+    def test_a_picture_in_a_comment_is_counted_since_it_leaves_no_text(self):
+        picture = '<img src="/private/files/photo.jpg">'
+        module, _ = comment_service([
+            comment("C-2", "2026-11-30 12:00:00", f"<p>المقاس كما في الصورة</p><p>{picture}{picture}</p>"),
+            comment("C-1", "2026-11-29 09:00:00", f'<div class="ql-editor read-mode"><p>{picture}</p></div>'),
+        ])
+
+        self.assertEqual(
+            [(c["content"], c["images"]) for c in module.reference_comments(document())["comments"]],
+            [("المقاس كما في الصورة", 2), ("", 1)],
         )
 
     def test_reading_the_document_is_required_before_anything_is_queried(self):
