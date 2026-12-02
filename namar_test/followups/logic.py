@@ -39,6 +39,12 @@ HTML_LINE_BREAK_PATTERN = re.compile(
     r"<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|pre|tr)\s*>", re.IGNORECASE
 )
 HTML_CELL_PATTERN = re.compile(r"</(?:td|th)\s*>", re.IGNORECASE)
+# A block with nothing in it: no line on screen, so none in the text either. A reply
+# sent from the page is stored with such blocks around its text.
+HTML_EMPTY_BLOCK_PATTERN = re.compile(
+    r"<(p|div|li|h[1-6]|blockquote|pre|tr)(?:\s[^<>]*)?>\s*</\1\s*>", re.IGNORECASE
+)
+EMPTY_BLOCK_PASSES = 8
 INVISIBLE_PATTERN = re.compile("[\ufeff\u200b\u200e\u200f]")
 HTML_IMAGE_PATTERN = re.compile(r"<img\b", re.IGNORECASE)
 SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
@@ -253,6 +259,11 @@ def plain_multiline(value: Any, max_length: int | None = None) -> str:
     """A comment as plain text that keeps its lines, for reading in sequence."""
 
     text = "" if value is None else str(value)
+    # Each pass also empties the block that held only empty blocks.
+    for _ in range(EMPTY_BLOCK_PASSES):
+        text, removed = HTML_EMPTY_BLOCK_PATTERN.subn("", text)
+        if not removed:
+            break
     text = HTML_LINE_BREAK_PATTERN.sub("\n", text)
     text = HTML_CELL_PATTERN.sub(" ", text)
     # Inline markup closes up, so a mention reads "@Name" as it was written.
