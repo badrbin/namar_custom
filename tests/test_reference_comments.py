@@ -55,6 +55,8 @@ class ReferenceCommentsTestCase(unittest.TestCase):
                     email="sara@example.com"),
             comment("C-2", "2026-11-30 12:00:00", "<p>تم التواصل مع العميل</p>"),
             comment("C-1", "2026-11-29 09:00:00", "<p>نتيجة المتابعة:</p><p>تم</p>", email=None, owner="left@example.com", by="موظف سابق"),
+            # Written before the account's address was changed: the owner followed the change.
+            comment("C-0", "2026-11-28 09:00:00", "<p>قديم</p>", email="khaled.old@example.com", owner="khaled@example.com", by="خالد"),
         ])
         reference = document()
 
@@ -76,6 +78,8 @@ class ReferenceCommentsTestCase(unittest.TestCase):
                 ("C-2", "khaled@example.com", "خالد عبدالجابر", "تم التواصل مع العميل"),
                 # No such user any more: the name written with the comment stands.
                 ("C-1", "left@example.com", "موظف سابق", "نتيجة المتابعة:\nتم"),
+                # The account that wrote it, under the name it carries now, as the document's form shows it.
+                ("C-0", "khaled@example.com", "خالد عبدالجابر", "قديم"),
             ],
         )
         self.assertEqual(result["comments"][0]["creation"], "2026-11-30 14:41:00")
@@ -89,6 +93,16 @@ class ReferenceCommentsTestCase(unittest.TestCase):
         module, _ = comment_service([comment("C-1", "2026-11-29 09:00:00", "<p>نص</p>", email="x@example.com", by="")])
 
         self.assertEqual(module.reference_comments(document())["comments"][0]["author_name"], "x@example.com")
+
+    def test_a_comment_without_an_owner_falls_back_to_the_address_stored_with_it(self):
+        row = comment("C-1", "2026-11-29 09:00:00", "<p>نص</p>", email="sara@example.com")
+        row["owner"] = None
+        module, _ = comment_service([row])
+
+        self.assertEqual(
+            [(c["author"], c["author_name"]) for c in module.reference_comments(document())["comments"]],
+            [("sara@example.com", "سارة")],
+        )
 
     def test_reading_the_document_is_required_before_anything_is_queried(self):
         module, fake_frappe = comment_service([comment("C-1", "2026-11-29 09:00:00", "<p>سري</p>")])
