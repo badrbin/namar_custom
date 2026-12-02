@@ -1149,9 +1149,17 @@
 .mf-mention-reply-editor .ql-mention-list-container {
 	direction: rtl;
 	max-height: 240px;
+	max-width: 100%;
 	overflow-y: auto;
 	text-align: right;
 	z-index: 1060;
+}
+
+/* The container is what scrolls: the framework keeps the chosen name in view through it.
+   Desk also gives the list scrollbars of its own, shown at all times. */
+.mf-mention-reply-editor .ql-mention-list {
+	max-height: none;
+	overflow: visible;
 }
 
 .mf-mention-reply-hint {

@@ -234,6 +234,37 @@ def normalize_search(value: Any) -> str:
     return clean_text(value, MAX_SEARCH_LENGTH)
 
 
+# Arabic letters that people type one for the other in a name: the hamza forms of alef, the
+# final yehs, teh marbuta and heh, and the kaf and yeh of a Persian keyboard.
+ARABIC_SEARCH_FOLD = str.maketrans(
+    {
+        "أ": "ا",
+        "إ": "ا",
+        "آ": "ا",
+        "ٱ": "ا",
+        "ى": "ي",
+        "ئ": "ي",
+        "ی": "ي",
+        "ؤ": "و",
+        "ة": "ه",
+        "ک": "ك",
+        "ـ": None,
+    }
+)
+ARABIC_MARKS_PATTERN = re.compile("[\u064b-\u065f\u0670]")
+
+
+def search_key(value: Any) -> str:
+    """The form in which a typed word and a name are compared.
+
+    Names are stored the way each employee typed his own, so «احمد» has to find «أحمد»
+    and «اسامة» has to find «اسامه».
+    """
+
+    text = ARABIC_MARKS_PATTERN.sub("", clean_text(value))
+    return text.translate(ARABIC_SEARCH_FOLD).casefold()
+
+
 def normalize_search_scope(value: Any, allowed: tuple[str, ...]) -> str:
     scope = clean_text(value, 30).lower() or "all"
     if scope not in allowed:
