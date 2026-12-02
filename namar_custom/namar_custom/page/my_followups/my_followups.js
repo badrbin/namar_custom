@@ -1433,7 +1433,7 @@ class NamarMyFollowups {
 							${message.mentioned_at ? `<time datetime="${this.escape_attr(message.mentioned_at)}">${this.escape(this.format_datetime(message.mentioned_at))}</time>` : ""}
 						</div>
 					</header>
-					<p dir="auto">${this.escape(content || __("رسالة بلا نص"))}</p>
+					<p${this.text_direction_attr(content)}>${this.escape(content || __("رسالة بلا نص"))}</p>
 				</article>
 			</${tag}>
 		`;
@@ -1705,7 +1705,7 @@ class NamarMyFollowups {
 							${comment.creation ? `<time datetime="${this.escape_attr(comment.creation)}">${this.escape(this.format_datetime(comment.creation))}</time>` : ""}
 						</div>
 					</header>
-					${text || !pictures ? `<p dir="auto">${this.escape(text || __("تعليق بلا نص"))}</p>` : ""}
+					${text || !pictures ? `<p${this.text_direction_attr(text)}>${this.escape(text || __("تعليق بلا نص"))}</p>` : ""}
 					${pictures ? `
 						<p class="mf-comment-pictures">
 							${this.icon("image", "xs")}
@@ -1715,6 +1715,15 @@ class NamarMyFollowups {
 				</article>
 			</li>
 		`;
+	}
+
+	text_direction_attr(text) {
+		// Arabic text reads from the right even when it opens with a Latin name, a
+		// document number or a link; the browser's own guess goes by the first letter.
+		// Text with no letters at all follows the page.
+		const value = String(text || "");
+		if (/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/.test(value)) return ' dir="rtl"';
+		return /[A-Za-z]/.test(value) ? ' dir="ltr"' : "";
 	}
 
 	pictures_label(count) {

@@ -185,6 +185,21 @@ const position = (html, text) => {
     [1, 2, 3, 10, 11, 200].map((count) => page.comments_label(count)),
     ["تعليق واحد", "تعليقان", "3 تعليقات", "10 تعليقات", "11 تعليقًا", "200 تعليقًا"]
   );
+  // Arabic text reads from the right whatever it opens with; Latin text from the left; no letters: the page decides.
+  assert.deepEqual(
+    ["@Administrator\nتم التأكيد مع العميل", "MREQ-05600 جاهز للتسليم", "تم", "Customer confirmed. OK", "https://example.com/a", "12345 - 6", ""]
+      .map((text) => page.text_direction_attr(text)),
+    [' dir="rtl"', ' dir="rtl"', ' dir="rtl"', ' dir="ltr"', ' dir="ltr"', "", ""]
+  );
+  const directed = render({ comments: [
+    comment("C-9", "16:00", "@Administrator\nتم التأكيد", "عمر"),
+    comment("C-8", "15:00", "Customer confirmed", "عمر"),
+    comment("C-7", "14:00", "", "عمر"),
+  ] }).html;
+  assert.match(directed, /<p dir="rtl">@Administrator\nتم التأكيد<\/p>/);
+  assert.match(directed, /<p dir="ltr">Customer confirmed<\/p>/);
+  assert.match(directed, /<p>تعليق بلا نص<\/p>/, "the placeholder is the page's own text and follows the page");
+  assert.doesNotMatch(directed, /dir="auto"/);
   // A picture leaves no text: the comment says it is there, in the document.
   const pictured = render({ comments: [
     comment("C-9", "16:00", "", "عمر", { images: 1 }),
