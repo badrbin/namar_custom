@@ -35,6 +35,11 @@ MAX_REFERENCE_LENGTH = 140
 # ordinary text keeps the text after it, and a long run of them is scanned
 # once instead of once per "<".
 HTML_TAG_PATTERN = re.compile(r"""<(?:[^<>"']|"[^"]*"|'[^']*')*>|<[^<>]*>""")
+HTML_LINE_BREAK_PATTERN = re.compile(
+    r"<br\s*/?>|</(?:p|div|li|h[1-6]|blockquote|pre|tr)\s*>", re.IGNORECASE
+)
+HTML_CELL_PATTERN = re.compile(r"</(?:td|th)\s*>", re.IGNORECASE)
+INVISIBLE_PATTERN = re.compile("[\ufeff\u200b\u200e\u200f]")
 SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 MENTION_EVENT_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MENTION_STALE_MESSAGE = (
@@ -235,6 +240,20 @@ def plain_text(value: Any, max_length: int | None = None) -> str:
     text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:max_length] if max_length is not None else text
+
+
+def plain_multiline(value: Any, max_length: int | None = None) -> str:
+    """A comment as plain text that keeps its lines, for reading in sequence."""
+
+    text = "" if value is None else str(value)
+    text = HTML_LINE_BREAK_PATTERN.sub("\n", text)
+    text = HTML_CELL_PATTERN.sub(" ", text)
+    # Inline markup closes up, so a mention reads "@Name" as it was written.
+    text = html.unescape(HTML_TAG_PATTERN.sub("", text))
+    text = INVISIBLE_PATTERN.sub("", text).replace("\xa0", " ")
+    lines = [re.sub(r"[ \t\r\f\v]+", " ", line).strip() for line in text.split("\n")]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text[:max_length].rstrip() if max_length is not None else text
 
 
 def todo_filters(

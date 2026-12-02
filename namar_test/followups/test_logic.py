@@ -18,6 +18,7 @@ from namar_test.followups.logic import (
     order_open_followups,
     page_window,
     pagination,
+    plain_multiline,
     plain_text,
     timeline_comment,
     timeline_target,
@@ -313,6 +314,34 @@ class FollowupsLogicTestCase(unittest.TestCase):
         self.assertEqual(plain_text(run), run)
         self.assertEqual(plain_text(run + '">'), run[:-1])
         self.assertLess(time.perf_counter() - started, 5)
+
+    def test_plain_multiline_keeps_the_lines_of_a_comment(self):
+        comment = (
+            '<div class="ql-editor read-mode"><p>السطر الأول</p><p>السطر&nbsp;الثاني<br>تابع له</p>'
+            "<ul><li>بند 1</li><li>بند 2</li></ul><p><br></p><p><br></p><p>الأخير</p></div>"
+        )
+
+        self.assertEqual(
+            plain_multiline(comment),
+            "السطر الأول\nالسطر الثاني\nتابع له\nبند 1\nبند 2\n\nالأخير",
+        )
+        self.assertEqual(plain_multiline("<table><tr><td>أ</td><td>ب</td></tr></table>"), "أ ب")
+        self.assertEqual(plain_multiline(None), "")
+        self.assertEqual(plain_multiline("<p>" + "س" * 50 + "</p>", 10), "س" * 10)
+        # What an employee typed as text stays text; the page escapes it when it shows it.
+        self.assertEqual(plain_multiline("<p>نص &lt;b&gt; حرفي</p><script>x()</script>"), "نص <b> حرفي\nx()")
+
+    def test_plain_multiline_reads_a_mention_as_it_was_written(self):
+        # As the framework stores an older mention: a link inside data-value, with ">" unescaped.
+        mention = (
+            '<div class="ql-editor read-mode"><p>للاعتماد <span class="mention" data-id="m@example.com" '
+            'data-value="&lt;a href=&quot;https://erp.example.com/app/user-profile/m@example.com&quot; '
+            'target=&quot;_blank&quot;>Mohamed Abu El Magd" data-denotation-char="@" data-is-group="false" '
+            'data-link="https://erp.example.com/app/user-profile/m@example.com">\ufeff<span contenteditable="false">'
+            '<span class="ql-mention-denotation-char">@</span>Mohamed Abu El Magd</span>\ufeff</span> اليوم</p></div>'
+        )
+
+        self.assertEqual(plain_multiline(mention), "للاعتماد @Mohamed Abu El Magd اليوم")
 
     def test_unlinked_todo_uses_its_own_timeline(self):
         self.assertEqual(
