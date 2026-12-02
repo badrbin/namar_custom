@@ -332,6 +332,35 @@ class FollowupsLogicTestCase(unittest.TestCase):
         # What an employee typed as text stays text; the page escapes it when it shows it.
         self.assertEqual(plain_multiline("<p>نص &lt;b&gt; حرفي</p><script>x()</script>"), "نص <b> حرفي\nx()")
 
+    def test_plain_multiline_gives_an_empty_block_no_line(self):
+        # As a reply sent from the page is stored: the mention, then the text between empty blocks.
+        reply = (
+            '<p><span class="mention" data-id="a@example.com" data-value="أحمد" data-is-group="false" '
+            'data-denotation-char="@">@أحمد</span></p><p></p><p>تم التأكيد مع العميل</p><p></p>'
+        )
+
+        self.assertEqual(plain_multiline(reply), "@أحمد\nتم التأكيد مع العميل")
+        self.assertEqual(plain_multiline('<div class="ql-editor"><P> </P><div><p></p></div></div><p>نص</p>'), "نص")
+        # A line the writer left empty is still an empty line.
+        self.assertEqual(plain_multiline("<p>أول</p><p><br></p><p>ثانٍ</p>"), "أول\n\nثانٍ")
+        self.assertEqual(plain_multiline("<p>أول</p><p>&nbsp;</p><p>ثانٍ</p>"), "أول\n\nثانٍ")
+        self.assertEqual(plain_multiline("<p>أول</p><p></p><p></p><p>ثانٍ</p>"), "أول\nثانٍ")
+
+    def test_plain_multiline_stays_fast_on_long_runs_of_empty_or_unclosed_blocks(self):
+        import time
+
+        hostile = [
+            "<p>" * 60_000,
+            "<p></p>" * 60_000,
+            "<div>" * 30_000 + "</div>" * 30_000,
+            "<p " + " " * 200_000,
+            ("<p>" + " " * 50) * 5_000,
+        ]
+        started = time.perf_counter()
+        for value in hostile:
+            plain_multiline(value)
+        self.assertLess(time.perf_counter() - started, 2.0)
+
     def test_image_count_counts_the_pictures_of_a_comment(self):
         picture = '<img src="/private/files/photo.jpg" width="320">'
 
