@@ -18,6 +18,7 @@ from namar_custom.followups.logic import (
     order_open_followups,
     page_window,
     pagination,
+    image_count,
     plain_multiline,
     plain_text,
     timeline_comment,
@@ -330,6 +331,16 @@ class FollowupsLogicTestCase(unittest.TestCase):
         self.assertEqual(plain_multiline("<p>" + "س" * 50 + "</p>", 10), "س" * 10)
         # What an employee typed as text stays text; the page escapes it when it shows it.
         self.assertEqual(plain_multiline("<p>نص &lt;b&gt; حرفي</p><script>x()</script>"), "نص <b> حرفي\nx()")
+
+    def test_image_count_counts_the_pictures_of_a_comment(self):
+        picture = '<img src="/private/files/photo.jpg" width="320">'
+
+        self.assertEqual(image_count(f'<div class="ql-editor read-mode"><p>{picture}</p></div>'), 1)
+        self.assertEqual(image_count(f"<p>المقاس كما في الصورة</p><p>{picture}<IMG src='/files/b.png'></p>"), 2)
+        self.assertEqual(image_count("<p>نص بلا صور، وكلمة imgur ليست صورة</p>"), 0)
+        self.assertEqual(image_count(None), 0)
+        # A picture leaves no text behind: the count is what tells the reader it is there.
+        self.assertEqual(plain_multiline(f"<p>{picture}</p>"), "")
 
     def test_plain_multiline_reads_a_mention_as_it_was_written(self):
         # As the framework stores an older mention: a link inside data-value, with ">" unescaped.

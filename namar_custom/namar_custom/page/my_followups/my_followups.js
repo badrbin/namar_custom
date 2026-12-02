@@ -1691,6 +1691,9 @@ class NamarMyFollowups {
 	render_reference_comment(comment) {
 		const author = this.first(comment.author_name, this.user_display(comment.author), __("غير معروف"));
 		const mentioned = Boolean(comment.mentioned);
+		const text = this.first(comment.content);
+		// A picture leaves no text: the reader is told it is there, in the document.
+		const pictures = this.pictures_label(comment.images);
 		return `
 			<li class="mf-mention-message ${mentioned ? "is-mention" : ""}">
 				<div class="mf-message-avatar">${this.mention_avatar(comment.author, author, "avatar-medium")}</div>
@@ -1702,10 +1705,25 @@ class NamarMyFollowups {
 							${comment.creation ? `<time datetime="${this.escape_attr(comment.creation)}">${this.escape(this.format_datetime(comment.creation))}</time>` : ""}
 						</div>
 					</header>
-					<p dir="auto">${this.escape(this.first(comment.content, __("تعليق بلا نص")))}</p>
+					${text || !pictures ? `<p dir="auto">${this.escape(text || __("تعليق بلا نص"))}</p>` : ""}
+					${pictures ? `
+						<p class="mf-comment-pictures">
+							${this.icon("image", "xs")}
+							<span>${this.escape(pictures)}</span>
+						</p>
+					` : ""}
 				</article>
 			</li>
 		`;
+	}
+
+	pictures_label(count) {
+		const total = this.number(count);
+		if (total < 1) return "";
+		const pictures = total === 1
+			? __("صورة مرفقة")
+			: total === 2 ? __("صورتان مرفقتان") : total <= 10 ? __("{0} صور مرفقة", [total]) : __("{0} صورة مرفقة", [total]);
+		return __("{0}، تُعرض في المستند", [pictures]);
 	}
 
 	comments_label(count) {

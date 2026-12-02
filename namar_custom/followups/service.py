@@ -22,6 +22,7 @@ from namar_custom.followups.logic import (
     classify_followup,
     clean_text,
     exact_close_args,
+    image_count,
     normalize_bucket,
     normalize_date,
     normalize_priority,
@@ -367,6 +368,8 @@ def reference_comments(reference_doc, limit: int = REFERENCE_COMMENT_LIMIT) -> d
                 "creation": row.get("creation"),
                 "content": plain_multiline(row.get("content"), MAX_NOTE_LENGTH),
                 "content_format": "plain_text",
+                # Pictures stay in the document; the page only says that they are there.
+                "images": image_count(row.get("content")),
             }
         )
     return {"comments": items, "comments_has_more": len(rows) > limit}

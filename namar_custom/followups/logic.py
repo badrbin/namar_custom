@@ -40,6 +40,7 @@ HTML_LINE_BREAK_PATTERN = re.compile(
 )
 HTML_CELL_PATTERN = re.compile(r"</(?:td|th)\s*>", re.IGNORECASE)
 INVISIBLE_PATTERN = re.compile("[\ufeff\u200b\u200e\u200f]")
+HTML_IMAGE_PATTERN = re.compile(r"<img\b", re.IGNORECASE)
 SAFE_REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._:-]+$")
 MENTION_EVENT_KEY_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 MENTION_STALE_MESSAGE = (
@@ -240,6 +241,12 @@ def plain_text(value: Any, max_length: int | None = None) -> str:
     text = html.unescape(text)
     text = re.sub(r"\s+", " ", text).strip()
     return text[:max_length] if max_length is not None else text
+
+
+def image_count(value: Any) -> int:
+    """How many pictures a comment carries; they are shown in the document, not as text."""
+
+    return len(HTML_IMAGE_PATTERN.findall("" if value is None else str(value)))
 
 
 def plain_multiline(value: Any, max_length: int | None = None) -> str:
